@@ -304,45 +304,45 @@ async function loadPriceChart(containerId, ticker) {
   }
 }
 
+// The market's breadth figure is no longer shown (2026-12-01, her call: "just knowing how the
+// market is doing I get from scanning the web headlines"; The market tab now compares her
+// stocks with an S&P 500 fund instead). It is still loaded because the pre-buy Check uses it
+// as the denominator when placing one stock above or below its 50-day average.
+let lastBreadth = null;
+
 async function loadBreadth() {
-  const container = document.getElementById("breadth");
-  if (!container) return;
   try {
     const res = await fetch("/api/breadth");
-    if (!res.ok) throw new Error((await res.json()).detail || "unavailable");
-    renderBreadth(await res.json());
+    if (res.ok) lastBreadth = await res.json();
   } catch (e) {
-    container.innerHTML = `<p class="empty">Breadth data unavailable: ${e.message || e}</p>`;
+    // the pre-buy Check simply leaves out the market share when this is missing
   }
 }
 
-let lastBreadth = null;
-
-function renderBreadth(b) {
-  lastBreadth = b;
-  const container = document.getElementById("breadth");
-  // 50% is the natural dividing line: below it, more stocks are falling than rising against
-  // that average, whatever the index itself is doing.
-  const narrow = b.above_50d < 50;
-  const shrinking = b.above_50d < b.above_50d_prev;
-  const reading = narrow
-    ? "So fewer than half of stocks are rising, and recent index gains are being carried by a minority of large names rather than the market as a whole."
-    : shrinking
-    ? "So most stocks are still rising, but fewer than a month ago — the advance is getting narrower."
-    : "So gains are broadly shared rather than concentrated in a few names.";
-
-  container.innerHTML = `
-    <p>A stock trading above its own average price of the last 50 days has been rising lately; below it, falling. Counting how many are on each side says whether a market rise is shared or carried by a few.</p>
-    <table class="mini-table"><tbody>
-      <tr><td>Rising lately (above their 50-day average)</td>
-          <td><strong>${fmtPct(b.above_50d / 100)}</strong> of US stocks</td>
-          <td class="subtitle">was ${fmtPct(b.above_50d_prev / 100)} a month ago</td></tr>
-      <tr><td>Rising over the longer run (above their 200-day average)</td>
-          <td><strong>${fmtPct(b.above_200d / 100)}</strong></td>
-          <td class="subtitle">was ${fmtPct(b.above_200d_prev / 100)} a month ago</td></tr>
-    </tbody></table>
-    <p>${reading}</p>
-    <p class="subtitle">As of ${b.as_of}, compared with ${b.compared_with}. Third-party public data (TraderMonty), fetched once a day — it lags by a day or two and could stop updating, so check the date if it looks frozen.</p>`;
+async function loadMarketCompare() {
+  const container = document.getElementById("market-compare");
+  if (!container) return;
+  try {
+    const res = await fetch("/api/market/compare");
+    const c = await res.json();
+    if (!res.ok || c.error) throw new Error(c.error || c.detail || "unavailable");
+    const day = (iso) => iso.split("-").reverse().join(".");
+    const rows = c.rows
+      .map(
+        (r) => `<tr><td>${r.label || `Since ${day(r.start)}`}</td>
+          <td>${fmtPct(r.mine_pct / 100)}</td>
+          <td>${fmtPct(r.market_pct / 100)}</td></tr>`
+      )
+      .join("");
+    container.innerHTML = `
+      <table class="mini-table">
+        <thead><tr><th></th><th>Your stocks</th><th>S&amp;P 500 fund</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <p class="subtitle">Your active holdings only (no cash, no old holdings). Money you put in or took out is left out, so this is how the stocks themselves did. The fund is iShares Core S&amp;P 500, in euros.</p>`;
+  } catch (e) {
+    container.innerHTML = `<p class="empty">Comparison unavailable: ${e.message || e}</p>`;
+  }
 }
 
 async function loadConcentration() {
@@ -847,6 +847,7 @@ async function seedPortfolioHistory() {
     await loadPortfolioChart();
     await loadConcentration();
     await loadBreadth();
+    await loadMarketCompare();
     alert(`Added ${data.seeded} approximate past points.`);
   } finally {
     btn.disabled = false;
@@ -2452,6 +2453,7 @@ async function refreshAllPrices() {
     await loadPortfolioChart(); // refresh-all recorded a new daily point
     await loadConcentration();
     await loadBreadth();
+    await loadMarketCompare();
     await loadWeeklyTable();
   } finally {
     btn.disabled = false;
@@ -4891,7 +4893,7 @@ async function removeSalesEntry(id) {
 initInfoTooltips();
 restoreSubView();
 startBuyForm("add");
-loadZacksStatus().then(() => render()).then(() => refreshAllPrices()).then(() => loadPortfolioChart()).then(() => loadConcentration()).then(() => loadBreadth());
+loadZacksStatus().then(() => render()).then(() => refreshAllPrices()).then(() => loadPortfolioChart()).then(() => loadConcentration()).then(() => loadBreadth()).then(() => loadMarketCompare());
 
 // "Next year" tab (2026-11-24, her design): the profit-per-share estimates that used to sit in
 // the line under each row, as one table. Read now and then, so it lives with the other

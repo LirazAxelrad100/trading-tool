@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -1892,6 +1892,60 @@ def get_breadth():
         return breadth.summary()
     except breadth.BreadthError as e:
         raise HTTPException(status_code=502, detail=str(e))
+
+
+FIRST_REAL_DAY = "2026-08-04"  # 03.08 was the tool being set up: its +9% next day is holdings being entered
+
+
+@app.get("/api/market/compare")
+def market_compare():
+    """Her active holdings against an S&P 500 fund (the Monday email's MARKET_ISIN, EUR closes
+    from Lang & Schwarz) over the last month, 3 months and since the start (2026-12-01, her
+    request: "see how my holdings are doing compared with the US market"). Holdings use the
+    cash-adjusted return (cash_flow.total_return_pct), so money paid in or taken out is not
+    counted as a gain or a loss. Cash and old holdings are left out, like the value chart."""
+    import weekly_check
+
+    points = [p for p in load_portfolio_history() if p.get("date", "") >= FIRST_REAL_DAY]
+    if len(points) < 2:
+        return {"error": "Not enough recorded days yet."}
+    holdings, sales = active_only(load_holdings()), load_sales_history()
+    closes = ls_tc.daily_closes(weekly_check.MARKET_ISIN)
+    if not closes:
+        return {"error": "The S&P 500 fund's prices are unavailable right now."}
+    end = points[-1]["date"]
+    # Today's point carries today's price, so the fund needs today's price too, not
+    # yesterday's close: two series from different moments of the day don't line up.
+    fund_end = None
+    if end == date.today().isoformat():
+        try:
+            fund_end = ls_tc.fetch_price(weekly_check.MARKET_ISIN)["price"]
+        except Exception:
+            fund_end = None
+    if fund_end is None:
+        last = weekly_check._close_on(closes, end)
+        fund_end = last[1] if last else None
+    if fund_end is None:
+        return {"error": "The S&P 500 fund's prices are unavailable right now."}
+
+    rows = []
+    for label, days in (("Last month", 30), ("Last 3 months", 91), (None, None)):
+        if days is None:
+            window = points
+        else:
+            cutoff = (date.fromisoformat(end) - timedelta(days=days)).isoformat()
+            before = [p for p in points if p["date"] <= cutoff]
+            if not before:
+                continue
+            window = points[points.index(before[-1]):]
+        start = window[0]["date"]
+        fund_start = weekly_check._close_on(closes, start)
+        mine = cash_flow.total_return_pct(window, holdings, sales)
+        if fund_start is None or mine is None:
+            continue
+        rows.append({"label": label, "start": start, "mine_pct": mine,
+                     "market_pct": (fund_end / fund_start[1] - 1) * 100})
+    return {"rows": rows, "as_of": end}
 
 
 @app.get("/api/breadth/position/{ticker}")
