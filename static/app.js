@@ -327,11 +327,13 @@ async function loadMarketCompare() {
     const c = await res.json();
     if (!res.ok || c.error) throw new Error(c.error || c.detail || "unavailable");
     const day = (iso) => iso.split("-").reverse().join(".");
+    // "-0,0%" on a near-flat day reads like a fault; show it as 0,0%.
+    const pct = (v) => fmtPct(Math.abs(v) < 0.05 ? 0 : v / 100);
     const rows = c.rows
       .map(
         (r) => `<tr><td>${r.label || `Since ${day(r.start)}`}</td>
-          <td>${fmtPct(r.mine_pct / 100)}</td>
-          <td>${fmtPct(r.market_pct / 100)}</td></tr>`
+          <td>${pct(r.mine_pct)}</td>
+          <td>${pct(r.market_pct)}</td></tr>`
       )
       .join("");
     container.innerHTML = `
@@ -339,7 +341,7 @@ async function loadMarketCompare() {
         <thead><tr><th></th><th>Your stocks</th><th>S&amp;P 500 fund</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
-      <p class="subtitle">Your active holdings only (no cash, no old holdings). Money you put in or took out is left out, so this is how the stocks themselves did. The fund is iShares Core S&amp;P 500, in euros.</p>`;
+      <p class="subtitle">Since 01.12.2026 measures the stocks you hold now; the longer rows include the ones you have sold. Your active holdings only (no cash, no old holdings). Money you put in or took out is left out, so this is how the stocks themselves did. The fund is iShares Core S&amp;P 500, in euros.</p>`;
   } catch (e) {
     container.innerHTML = `<p class="empty">Comparison unavailable: ${e.message || e}</p>`;
   }

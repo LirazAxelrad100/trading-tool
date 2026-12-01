@@ -1895,6 +1895,7 @@ def get_breadth():
 
 
 FIRST_REAL_DAY = "2026-08-04"  # 03.08 was the tool being set up: its +9% next day is holdings being entered
+FRESH_START = "2026-12-01"  # her current mix: judged from here, not by the stocks she sold
 
 
 @app.get("/api/market/compare")
@@ -1929,15 +1930,24 @@ def market_compare():
         return {"error": "The S&P 500 fund's prices are unavailable right now."}
 
     rows = []
+    # Her fresh start (2026-12-01): the gap since 04.08 came mostly from stocks she has since
+    # sold, so this row measures the mix she holds now. Its base is the last point before the
+    # day, so the day's own move counts.
+    before_fresh = [p for p in points if p["date"] < FRESH_START]
+    if before_fresh:
+        fresh_label = "Since " + ".".join(reversed(FRESH_START.split("-")))
+        rows_spec = [(fresh_label, points[points.index(before_fresh[-1]):])]
+    else:
+        rows_spec = []
     for label, days in (("Last month", 30), ("Last 3 months", 91), (None, None)):
         if days is None:
-            window = points
+            rows_spec.append((label, points))
         else:
             cutoff = (date.fromisoformat(end) - timedelta(days=days)).isoformat()
             before = [p for p in points if p["date"] <= cutoff]
-            if not before:
-                continue
-            window = points[points.index(before[-1]):]
+            if before:
+                rows_spec.append((label, points[points.index(before[-1]):]))
+    for label, window in rows_spec:
         start = window[0]["date"]
         fund_start = weekly_check._close_on(closes, start)
         mine = cash_flow.total_return_pct(window, holdings, sales)
