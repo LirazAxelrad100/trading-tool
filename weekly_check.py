@@ -9,7 +9,8 @@ Built on three rules from that conversation:
   grey status line under each row was removed the same day for being noise; an email that
   lists every holding every week would be the same mistake.
 - **Her own reasons first.** Where her wrong-if is a number (`estimate_floor` on the
-  holding: next year's profit per share), it is checked against the latest export.
+  holding: next year's profit per share), it is checked against the latest export. Her
+  `time_limit` ({by, expect}) is said once its week arrives.
 - **Facts, never a verdict.** "Next year's estimate fell 3%", never "consider selling".
 
 Sources, all free:
@@ -307,6 +308,15 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
         floor = h.get("estimate_floor")
         if floor and next_est is not None and next_est < floor:
             lines.append(f"Your wrong-if: next year's estimate is ${_eu(next_est)}, below your line of ${_eu(floor)}.")
+
+        # Her time limit (01.12.2026, checklist step 4): how long she gives it, and what she
+        # expected to see by then. Said from the week it falls in, and every week after until
+        # she moves or removes it.
+        limit = h.get("time_limit") or {}
+        by = limit.get("by")
+        if by and by <= (today + timedelta(days=6)).isoformat():
+            when = "has passed" if by < today.isoformat() else "is this week"
+            lines.append(f"Your time limit ({_d(by)}) {when}. What you expected to see by then: {limit.get('expect', '(not written)')}")
 
         # Estimates, week on week and over four weeks.
         points = hist.get(t) or {}
