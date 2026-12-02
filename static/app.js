@@ -2593,7 +2593,7 @@ function renderWatchlist() {
     const scoreText = w.score ? Math.round(w.score.composite * 100) : "—";
     tr.innerHTML = `
       <td>
-        <span class="ticker-name" onclick="showWatchConsensus('${w.id}')">${w.ticker}</span>${watchAiTag(w.ai_business, w.ticker)}
+        <span class="ticker-name" onclick="showWatchConsensus('${w.id}')">${w.ticker}</span>${watchAiTag(w.ai_business)}
         ${
           w.source_url
             ? `<a class="source-link" href="${escapeHtml(w.source_url)}" target="_blank" rel="noopener noreferrer" title="Open the source you added this from">↗</a>`
@@ -2908,13 +2908,19 @@ function watchRuleLine(row) {
   // this is information in amber, not a rule breach. Whether a company is AI is her call,
   // and her #tags hold it. The one extra note is a stock moving with something she owns
   // outside that group: PBF with VLO is the DK situation again.
-  if (row.bloc === "joins")
-    parts.push(`<span class="sig-mid" title="Price link ${fmt(row.bloc_closest.correlation)} with ${escapeHtml(row.bloc_closest.ticker)} over ${row.bloc_days} days. ${escapeHtml(row.bloc_closest.ticker)} is in your biggest group (${escapeHtml(watchRules.bloc.tickers.join(" · "))}), so on a bad day for them it would likely fall too — whatever the company does.">moves with ${escapeHtml(row.bloc_closest.ticker)}, in your biggest group</span>`);
-  else if (row.bloc === "moves_with") parts.push(`moves with ${escapeHtml(row.bloc_closest.ticker)}, which you own`);
+  // Shown only when what it moves with is 25%+ of her holdings (see "small" below), so the
+  // share is the point of the line and is said in it.
+  const withList = escapeHtml((row.bloc_with || [row.bloc_closest && row.bloc_closest.ticker]).join(" · "));
+  const withPct = Math.round(row.bloc_weight_pct || 0);
+  if (row.bloc === "joins" || row.bloc === "moves_with")
+    parts.push(`<span class="sig-mid" title="Price link ${fmt(row.bloc_closest.correlation)} with ${escapeHtml(row.bloc_closest.ticker)} over ${row.bloc_days} days. On a bad day for them it would likely fall too, whatever the company does.">moves with ${withList}, ${withPct}% of your holdings</span>`);
   else if (row.bloc === "leans")
-    parts.push(`<span title="Price link ${fmt(row.bloc_closest.correlation)} over ${row.bloc_days} days, just under the ${fmt(0.5)} bar. Not one position, but not independent either.">leans towards ${escapeHtml(row.bloc_closest.ticker)}, which you own</span>`);
+    parts.push(`<span title="Price link ${fmt(row.bloc_closest.correlation)} with ${escapeHtml(row.bloc_closest.ticker)} over ${row.bloc_days} days, just under the ${fmt(0.5)} bar. Not one position, but not independent either.">leans towards ${withList}, ${withPct}% of your holdings</span>`);
   else if (row.bloc === "own")
     parts.push(`<span title="Closest: ${escapeHtml(row.bloc_closest.ticker)}, price link ${fmt(row.bloc_closest.correlation)} over ${row.bloc_days} days. Measured against what you own today.">moves on its own</span>`);
+  // "small": it moves with something, but that is under 25% of her active money, so it is
+  // not named (her call, 02.12.2026). Saying "moves on its own" instead would be untrue.
+  else if (row.bloc === "small") {}
   else if (row.bloc === "too_few_days")
     parts.push(`<span class="subtitle">how it moves: ${row.bloc_days} of ${watchRules.min_days || 20} days so far</span>`);
   else if (row.level) parts.push(`<span class="subtitle">how it moves: press Check above the table</span>`);
@@ -3222,19 +3228,14 @@ function aiBusinessCell(a) {
 // The watch list's version: a small tag beside the ticker, only where it says something.
 // "AI" when her rule counts it, "AI?" when nobody has read the company's reports yet, and
 // nothing for a company checked and found not AI — a "No" on every row would be noise.
-// "AI(!)" is her third kind (26.11.2026): not AI by its business, but its price moves with her
-// AI holdings, so a bad AI day would likely pull it down too. Allowed by her rule, flagged so
-// she notes it and weighs the size. Needs the rules reading, so it appears once that loads.
-function watchAiTag(a, ticker) {
+// Business only. An "AI(!)" tag for price moving with her AI holdings was removed on
+// 02.12.2026, her words: "we are mixing moving together and biz". How the price moves is
+// said once, on the rules line under the row ("moves with X, N% of your holdings").
+function watchAiTag(a) {
   if (!a) return ` <span class="ai-tag unchecked" title="Not checked yet: is more than half of its sales from AI?">AI?</span>`;
   const checked = `Checked ${a.checked.split("-").reverse().join(".")}.`;
   if (a.ai) return ` <span class="ai-tag" title="${escapeHtml(`${a.note} ${checked}`)}">AI</span>`;
-  const rule = watchRules && watchRules.rows.find((x) => x.ticker === ticker);
-  const links = (rule && rule.ai_links) || [];
-  if (!links.length) return "";
-  const withWhat = links.map((p) => `${p.ticker} (${fmt(p.correlation)})`).join(", ");
-  const title = `AI-linked: its business is not AI (${a.note}), but its price moves with your AI stocks: ${withWhat}, over ${rule.bloc_days} days. On a bad AI day it would likely fall too. Allowed by your rule: note it and think about the size.`;
-  return ` <span class="ai-tag linked" title="${escapeHtml(title)}">AI(!)</span>`;
+  return "";
 }
 
 function renderOpportunitiesB() {

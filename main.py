@@ -949,6 +949,19 @@ def list_watchlist():
 MIN_RULE_DAYS = 20
 RULE_LINK_WINDOW = 90        # trading days, the same window as "Move together"
 RULE_LINK_MIN_WEIGHT = 0.01  # holdings under 1% of active money are left out
+LEANS_BAR = 0.35             # "leans towards" starts here, "moves with" at the 0,5 bar
+LINK_SHOW_MIN_PCT = 25       # name a link only when what it links to is this much of active money
+
+
+def linked_weight_pct(tickers: set, active: list, active_total: float) -> float:
+    """Share of active money in the holdings a candidate moves with directly. Deliberately
+    not widened to Move together's groups: on 02.12.2026 its biggest group was a long chain
+    covering most of the money, whose weakest pair didn't move together at all, so widening
+    made a link with one small holding (APH) count as most of the portfolio."""
+    if not active_total:
+        return 0.0
+    return sum(h["shares"] * h["current_price"] for h in active
+               if h["ticker"] in tickers) / active_total * 100
 
 
 def rule_links(candidate: dict, holding_closes: dict) -> dict:
@@ -1010,11 +1023,6 @@ def watchlist_against_rules():
         and h["shares"] * h["current_price"] / active_total >= RULE_LINK_MIN_WEIGHT
     }
 
-    # Her AI holdings, by the same reading as the watch list's AI tag. A stock that is not AI
-    # by its business but moves with these is "AI-linked" (her rule, 26.11.2026): allowed, but
-    # flagged, so she notes it and weighs the size.
-    ai_reading = json.loads(AI_BUSINESS_FILE.read_text()) if AI_BUSINESS_FILE.exists() else {}
-    ai_holdings = {t for t in holding_closes if (ai_reading.get(t) or {}).get("ai")}
 
     rows = []
     for it in load_watchlist():
@@ -1051,15 +1059,22 @@ def watchlist_against_rules():
             row["bloc_days"] = best["days"]
             linked = {p["ticker"] for p in best["pairs"]
                       if p["correlation"] >= concentration.CORRELATION_THRESHOLD}
-            row["ai_links"] = [p for p in best["pairs"]
-                               if p["ticker"] in ai_holdings
-                               and p["correlation"] >= concentration.CORRELATION_THRESHOLD]
             row["bloc"] = (
                 "joins" if bloc and linked & set(bloc["tickers"])
                 else "moves_with" if top["correlation"] >= concentration.CORRELATION_THRESHOLD
-                else "leans" if top["correlation"] >= 0.35
+                else "leans" if top["correlation"] >= LEANS_BAR
                 else "own"
             )
+            # Her call (02.12.2026): moving with APH, a small holding, "adds no value and only
+            # confusion". So a link is named only when what it links to — the holdings it moves
+            # with directly — is at least LINK_SHOW_MIN_PCT of active money.
+            if row["bloc"] in ("joins", "moves_with", "leans"):
+                bar = LEANS_BAR if row["bloc"] == "leans" else concentration.CORRELATION_THRESHOLD
+                near = [p["ticker"] for p in best["pairs"] if p["correlation"] >= bar]
+                row["bloc_with"] = near
+                row["bloc_weight_pct"] = linked_weight_pct(set(near), active, active_total)
+                if row["bloc_weight_pct"] < LINK_SHOW_MIN_PCT:
+                    row["bloc"] = "small"
         elif best:
             row["bloc"] = "too_few_days"
             row["bloc_days"] = best["days"]
@@ -1072,8 +1087,7 @@ def watchlist_against_rules():
     ]
     review.sort(key=lambda r: -r["pct"])
     return {"rules": rules, "active_total": active_total, "cash": cash_eur, "money_total": money_total,
-            "bloc": bloc, "rows": rows, "review": review, "min_days": MIN_RULE_DAYS,
-            "ai_holdings": sorted(ai_holdings)}
+            "bloc": bloc, "rows": rows, "review": review, "min_days": MIN_RULE_DAYS}
 
 
 @app.post("/api/watchlist")
