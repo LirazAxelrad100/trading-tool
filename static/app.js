@@ -3219,12 +3219,13 @@ function sectorCell(sector) {
   return `${sector} <span class="${cls}">#${s.rank}</span>`;
 }
 
-// Her rule: AI only when more than half of sales are AI. The figure behind each answer is on hover,
-// so a "No" on a company like APH (about a third AI) doesn't read as "nothing to do with AI".
+// Her rule: AI when more than half of sales are AI; "Supplier" when at least a third come from AI or
+// data-centre buyers (02.12.2026). The figure behind each answer is on hover,
+// so a "No" on a company like ADI (about a fifth AI) doesn't read as "nothing to do with AI".
 function aiBusinessCell(a) {
   if (!a) return `<span class="subtitle" title="Not checked yet">?</span>`;
   const title = `${a.note} Checked ${a.checked.split("-").reverse().join(".")}.`;
-  return `<span title="${escapeHtml(title)}">${a.ai ? "<strong>Yes</strong>" : "No"}</span>`;
+  return `<span title="${escapeHtml(title)}">${a.ai ? "<strong>Yes</strong>" : a.supplier ? "Supplier" : "No"}</span>`;
 }
 
 // The watch list's version: a small tag beside the ticker, only where it says something.
@@ -3237,6 +3238,9 @@ function watchAiTag(a) {
   if (!a) return ` <span class="ai-tag unchecked" title="Not checked yet: is more than half of its sales from AI?">AI?</span>`;
   const checked = `Checked ${a.checked.split("-").reverse().join(".")}.`;
   if (a.ai) return ` <span class="ai-tag" title="${escapeHtml(`${a.note} ${checked}`)}">AI</span>`;
+  // Her second kind (02.12.2026): not AI itself, but at least a third of sales come from AI
+  // or data-centre buyers, so an AI slowdown would hit it hard (APH).
+  if (a.supplier) return ` <span class="ai-tag" title="${escapeHtml(`${a.note} ${checked}`)}">AI supplier</span>`;
   return "";
 }
 
