@@ -369,30 +369,17 @@ function renderConcentration(c) {
   }
   const parts = [];
 
+  // Every member of a group moves with every other one (concentration._group, since
+  // 02.12.2026), so the old "this is a chain" warning can no longer apply and is gone.
   for (const g of c.groups) {
-    // A weak weakest-link means the bloc was chained together through a middle holding
-    // rather than every member moving with every other — worth saying rather than hiding.
-    // A weak weakest-link gets its own sentence rather than a caveat bolted onto the strong
-    // claim: if two members barely move together, "they behave like one position of 48%" is
-    // simply not true of them, and softening it with "but" still leaves it on the screen.
-    const loose = g.min_correlation < 0.4;
-    const weakest = g.weakest_pair ? g.weakest_pair.join(" and ") : "one pair";
-    const reading = loose
-      ? `<p>Not all of them move with each other, though. ${weakest} barely do (${fmt(
-          g.min_correlation
-        )}), so this is a chain rather than one block: each one moves with the next, and the group is held together by its weakest link. Read it as a warning to check, not as ${fmtPct(
-          g.weight_pct / 100
-        )} of one bet.</p>`
-      : `<p>A single piece of news that moves one is likely to move the rest, so they behave more like one position of ${fmtPct(
-          g.weight_pct / 100
-        )} than ${g.tickers.length} separate ones.</p>`;
     parts.push(`
       <div class="tensions">
         <strong>${g.tickers.join(" · ")} — ${fmtPct(g.weight_pct / 100)} of the portfolio</strong>
-        <p>These have risen and fallen together over the period (average correlation ${fmt(
-          g.avg_correlation
-        )}).</p>
-        ${reading}
+        <p>Each of these moves with each of the others (weakest pair ${fmt(
+          g.min_correlation
+        )}). A piece of news that moves one is likely to move the rest, so they behave more like one position of ${fmtPct(
+          g.weight_pct / 100
+        )} than ${g.tickers.length} separate ones.</p>
       </div>`);
   }
 
@@ -432,7 +419,9 @@ function renderConcentration(c) {
 
   if (c.independent.length) {
     parts.push(
-      `<p><strong>Moving on their own:</strong> ${c.independent
+      // "Not in a group", not "moving on their own": since groups need every pair to agree,
+      // a holding outside one can still move with a single other holding (WDC with APH).
+      `<p><strong>Not in a group:</strong> ${c.independent
         .map((s) => `${s.ticker} (${fmtPct(s.weight_pct / 100)})`)
         .join(" · ")}</p>`
     );
@@ -441,10 +430,20 @@ function renderConcentration(c) {
     // closer to one bet than to two.
     const near = c.independent.filter((s) => s.closest);
     const shown = new Set();
+    const grouped = new Set(c.groups.flatMap((g) => g.tickers));
     for (const s of near) {
       const key = [s.ticker, s.closest].sort().join("-");
       if (shown.has(key)) continue;
       shown.add(key);
+      // Above the line with a group member, but not with all of them, so it stays outside.
+      if (s.closest_correlation >= c.threshold && grouped.has(s.closest)) {
+        parts.push(
+          `<p class="subtitle">${s.ticker} moves with ${s.closest} (${fmt(
+            s.closest_correlation
+          )}), but not with the rest of its group, so it is not counted in it.</p>`
+        );
+        continue;
+      }
       parts.push(
         `<p class="subtitle">${s.ticker} and ${s.closest} nearly move together (${fmt(
           s.closest_correlation
@@ -483,15 +482,18 @@ function renderConcentration(c) {
     ...c.excluded.map((e) => `${e.ticker} — ${e.reason}`),
     ...((old && old.excluded) || []).map((e) => `${escapeHtml(companyShort(e.company))} — ${e.reason}`),
   ];
+  const fromCloses = c.source === "closes";
   if (notYet.length) {
     parts.push(
-      `<p class="subtitle">Not included yet: ${notYet.join(" · ")}. They join on their own once enough days are recorded. Days when you bought or sold are skipped, because the recorded value changes then without the price moving.</p>`
+      fromCloses
+        ? `<p class="subtitle">Not included: ${notYet.join(" · ")}.</p>`
+        : `<p class="subtitle">Not included yet: ${notYet.join(" · ")}. They join on their own once enough days are recorded. Days when you bought or sold are skipped, because the recorded value changes then without the price moving.</p>`
     );
   }
   parts.push(
-    `<p class="subtitle">Based on ${c.returns} days of recorded values (${c.from_date} to ${
+    `<p class="subtitle">Based on ${c.returns} ${fromCloses ? "trading days of closing prices" : "days of recorded values"} (${fmtDate(c.from_date)} to ${fmtDate(
       c.to_date
-    }).${
+    )}).${
       c.window_trimmed
         ? ` Only the last ${c.window_days} days count, so older behaviour drops off and this describes now.`
         : ""
@@ -4103,6 +4105,8 @@ async function checkOverlap(spend = true) {
       ? `<span class="price-down">It moves with your ${d.joins_group.join(" · ")} bloc</span>, which would take that group past ${fmtPct(
           d.joins_group_weight_pct / 100
         )} of the portfolio.`
+      : d.linked && d.linked.length
+      ? `<span>It moves with ${d.linked.join(" · ")}, which you own</span>, but not with a whole group.`
       : d.pairs[0].correlation >= 0.35
       ? `<span>It leans towards your existing holdings without clearly joining them.</span>`
       : `<span class="price-up">It moves largely on its own</span> relative to what you hold.`;
@@ -4119,10 +4123,12 @@ async function checkOverlap(spend = true) {
             Math.abs(pos.distance_pct) / 100
           )} below its own 50-day average.`;
     }
-    const src =
-      d.source === "recorded"
-        ? " from prices this tool recorded itself"
-        : " from Alpha Vantage (this tool's own recorded prices will replace it once enough days build up)";
+    const fromCloses = d.source === "closes";
+    const src = fromCloses
+      ? " of closing prices in euros, the same measure as Move together"
+      : d.source === "recorded"
+      ? " from prices this tool recorded itself"
+      : " from Alpha Vantage (this tool's own recorded prices will replace it once enough days build up)";
     // Calm-day correlation is the easy test; what matters is whether it still holds up on the
     // days your holdings fall together. Raw returns, so the market's own fall counts.
     const dd = d.down_days;
@@ -4133,7 +4139,7 @@ async function checkOverlap(spend = true) {
       : "";
     slot.innerHTML = `${verdict}${down}${place}<br /><span class="subtitle">Closest: ${top}. Based on ${d.days} shared days${src}${
       d.market_adjusted ? ", with the market's own move subtracted so this measures shared exposure rather than \"both are stocks\"" : ""
-    } — a short run, and your holdings are valued in EUR while this is priced in USD, so a little currency movement leaks in.</span>`;
+    }${fromCloses ? "." : " — a short run, and your holdings are valued in EUR while this is priced in USD, so a little currency movement leaks in."}</span>`;
   } catch (e) {
     if (spend) slot.innerHTML = `<span class="subtitle">Couldn't check: ${e.message || e}</span>`;
   }

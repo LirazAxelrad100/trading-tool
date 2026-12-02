@@ -173,26 +173,61 @@ def _closest_link(ticker: str, tickers: list, correlations: dict, weights: dict)
 
 
 def _group(tickers: list, correlations: dict) -> list:
-    """Connected components over pairs above the threshold: a bloc is a set of holdings
-    linked by co-movement, directly or through another member."""
-    parent = {t: t for t in tickers}
+    """Small groups in which **every** member moves with every other (each pair at or above
+    the threshold). Built by joining, step by step, the two groups whose weakest cross pair
+    is strongest, while that weakest pair still clears the bar.
 
-    def find(t):
-        while parent[t] != t:
-            parent[t] = parent[parent[t]]
-            t = parent[t]
-        return t
+    Replaced connected components on 02.12.2026. Those joined A-B-C on two links even when
+    A and C did not relate at all, and by then the biggest "group" was a chain of 8 holdings,
+    most of the money, whose weakest pair was below zero — held together by APPN, which had
+    10 recorded days. Her words: "not chain but those that really move together as small
+    groups"."""
+    def corr(a, b):
+        return correlations.get((a, b), correlations.get((b, a)))
 
-    for (a, b), corr in correlations.items():
-        if corr is not None and corr >= CORRELATION_THRESHOLD:
-            ra, rb = find(a), find(b)
-            if ra != rb:
-                parent[ra] = rb
+    def weakest(g1, g2):
+        values = [corr(a, b) for a in g1 for b in g2]
+        return None if any(v is None for v in values) else min(values)
 
-    blocs = collections.defaultdict(list)
+    groups = [[t] for t in tickers]
+    while True:
+        best = None
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups)):
+                w = weakest(groups[i], groups[j])
+                if w is not None and w >= CORRELATION_THRESHOLD and (best is None or w > best[0]):
+                    best = (w, i, j)
+        if best is None:
+            break
+        _, i, j = best
+        groups[i] = groups[i] + groups[j]
+        del groups[j]
+    return [sorted(g) for g in groups]
+
+
+# Trading days measured when Lang & Schwarz closes are used: the same window as the watch
+# list's "moves with" line (main.RULE_LINK_WINDOW), so the two never disagree.
+CLOSES_WINDOW = 90
+
+
+def _series_from_closes(tickers: list, closes: dict) -> tuple:
+    """(dates, {ticker: daily log returns}) over the last CLOSES_WINDOW trading days.
+    Prices, not values, so a purchase or sale never moves them and nothing needs masking —
+    and every holding has the full window from the day it is bought."""
+    dates = sorted({d for t in tickers for d in closes.get(t) or {}})[-(CLOSES_WINDOW + 1):]
+    series = {}
     for t in tickers:
-        blocs[find(t)].append(t)
-    return [sorted(members) for members in blocs.values()]
+        c = closes.get(t) or {}
+        series[t] = [
+            math.log(c[day] / c[prev]) if c.get(prev) and c.get(day) else None
+            for prev, day in zip(dates, dates[1:])
+        ]
+    return dates, series
+
+
+# The worst days are the biggest group's only when that group is a real share of the money;
+# a pair worth a sixth of it is not what she is bracing for.
+BLOC_REFERENCE_MIN_PCT = 25
 
 
 # Correlation measured across calm days answers the wrong question. Holdings that trade
@@ -249,8 +284,43 @@ def _down_day_behaviour(returns_by_ticker: dict, reference: list) -> Optional[di
     }
 
 
+def _compare_on_closes(ticker: str, holdings: list, history: list, sales: Optional[list],
+                       closes: dict, candidate_closes: dict) -> Optional[dict]:
+    """compare_candidate() on L&S closes. None when it can't answer, so the caller falls
+    back to the older recorded-values path."""
+    base = analyze(holdings, history, sales, closes=closes)
+    if base.get("error"):
+        return None
+    tickers = [h["ticker"] for h in holdings if closes.get(h["ticker"])]
+    _, series = _series_from_closes(tickers + [ticker], {**closes, ticker: candidate_closes})
+    candidate = series.pop(ticker)
+    pairs = []
+    for other, s in sorted(series.items()):
+        corr = _pair_correlation(candidate, s)
+        if corr is not None:
+            pairs.append({"ticker": other, "correlation": corr})
+    if not pairs:
+        return None
+    pairs.sort(key=lambda p: -p["correlation"])
+    linked = [p["ticker"] for p in pairs if p["correlation"] >= CORRELATION_THRESHOLD]
+    # Joining a group means moving with every member, the same rule that forms the groups.
+    joins = next((g for g in base["groups"] if all(t in linked for t in g["tickers"])), None)
+    return {
+        "ticker": ticker,
+        "days": _usable_days(candidate),
+        "pairs": pairs,
+        "linked": linked,
+        "joins_group": joins["tickers"] if joins else None,
+        "joins_group_weight_pct": joins["weight_pct"] if joins else None,
+        "market_adjusted": False,
+        "source": "closes",
+        "down_days": _candidate_down_days(candidate, series, holdings),
+    }
+
+
 def compare_candidate(ticker: str, holdings: list, history: list, sales: Optional[list] = None,
-                      watchlist_history: Optional[list] = None, cached_only: bool = False) -> dict:
+                      watchlist_history: Optional[list] = None, cached_only: bool = False,
+                      closes: Optional[dict] = None, candidate_closes: Optional[dict] = None) -> dict:
     """Would buying this add to an existing bloc, or genuinely diversify?
 
     `analyze()` can only group things already held, because holdings_history records only
@@ -270,6 +340,16 @@ def compare_candidate(ticker: str, holdings: list, history: list, sales: Optiona
     ticker = ticker.upper()
     if any(h["ticker"] == ticker for h in holdings):
         return {"error": f"You already hold {ticker}."}
+
+    # Preferred since 02.12.2026: Lang & Schwarz closes for the candidate and every holding.
+    # Free (so it answers even when the modal opens with cached_only), all EUR, the same 90
+    # trading days and the same raw measure as the Move together groups and the watch list's
+    # "moves with" line, so the three can't disagree. The market adjustment below is not used
+    # here: the market series is USD, and subtracting it from EUR closes adds currency noise.
+    if closes and candidate_closes:
+        result = _compare_on_closes(ticker, holdings, history, sales, closes, candidate_closes)
+        if result:
+            return result
 
     base = analyze(holdings, history, sales)
     if base.get("error"):
@@ -412,27 +492,48 @@ def _candidate_down_days(candidate: list, series_by_ticker: dict, holdings: list
 
 def analyze(holdings: list, history: list, sales: Optional[list] = None,
             old: Optional[list] = None, company_of: Optional[dict] = None,
-            cached_closes: Optional[dict] = None) -> dict:
+            cached_closes: Optional[dict] = None, closes: Optional[dict] = None) -> dict:
     """Which holdings move together. `holdings` are the active ones and alone set the groups,
-    the weights and the worst days (the largest bloc's). `old` holdings, when given, are read against those same
+    the weights and the worst days. `old` holdings, when given, are read against those same
     days and those same active holdings (see _old_holdings) without joining the groups, so
-    every % here still means a share of the active money."""
+    every % here still means a share of the active money.
+
+    `closes` ({ticker: {date: EUR close}}, Lang & Schwarz) is the preferred source since
+    02.12.2026: every holding gets the full window at once, and recorded values are taken at
+    08:00 from the previous evening, a day off from any market series. Without it, the
+    recorded values are used as before."""
     sales = sales or []
-    if not holdings or not history:
+    if not holdings or (not history and not closes):
         return {"error": "No holdings history recorded yet."}
 
-    recorded = sorted({p["date"] for p in history})
-    dates = _window(recorded)
-    since = dates[0]
     by_ticker = collections.defaultdict(dict)
-    for p in history:
+    for p in history or []:
         by_ticker[p["ticker"]][p["date"]] = p["value"]
 
     total = sum(h["shares"] * h["current_price"] for h in holdings) or 1
     weights = {h["ticker"]: h["shares"] * h["current_price"] / total * 100 for h in holdings}
 
-    all_series = _series_by_ticker(holdings, by_ticker, sales, dates)
-    usable, excluded = {}, []
+    excluded = []
+    if closes:
+        priced = [h["ticker"] for h in holdings if closes.get(h["ticker"])]
+        excluded += [{"ticker": h["ticker"], "days": 0, "reason": "no Lang & Schwarz prices (ISIN missing)"}
+                     for h in holdings if h["ticker"] not in priced]
+        dates, all_series = _series_from_closes(priced, closes)
+        window_trimmed = False
+        # Old holdings read on the same trading days, from their own closes where L&S has them.
+        for h in old or []:
+            if closes.get(h["ticker"]):
+                by_ticker[h["ticker"]] = closes[h["ticker"]]
+    else:
+        recorded = sorted({p["date"] for p in history})
+        dates = _window(recorded)
+        window_trimmed = len(dates) < len(recorded)
+        all_series = _series_by_ticker(holdings, by_ticker, sales, dates)
+    if len(dates) < 2:
+        return {"error": "Not enough price history yet to compare holdings against each other."}
+    since = dates[0]
+
+    usable = {}
     for ticker, series in sorted(all_series.items()):
         days = _usable_days(series)
         if days < MIN_RETURNS:
@@ -477,10 +578,6 @@ def analyze(holdings: list, history: list, sales: Optional[list] = None,
             "weight_pct": weight,
             "avg_correlation": statistics.mean(p[0] for p in pairs),
             "min_correlation": weakest[0],
-            # Connected components chain A-B-C together on two edges even when A and C barely
-            # relate, so the weakest pair is named: a six-name bloc can be one borderline link
-            # away from being two, and "48% of the portfolio is one bet" is too big a claim to
-            # make without showing what holds it together.
             "weakest_pair": [weakest[1], weakest[2]],
         })
 
@@ -500,8 +597,10 @@ def analyze(holdings: list, history: list, sales: Optional[list] = None,
     singles.sort(key=lambda s: -s["weight_pct"])
     # The worst days are the largest bloc's, not the whole portfolio's (her choice, 2026-10-14):
     # the fall she is preparing for is that bloc's, and the whole portfolio's worst days are
-    # milder because the holdings outside the bloc soften them. Without a bloc, the portfolio.
-    bloc = groups[0]["tickers"] if groups else None
+    # milder because the holdings outside the bloc soften them. Since groups became small
+    # (02.12.2026), only a bloc of BLOC_REFERENCE_MIN_PCT or more counts; else the portfolio.
+    bloc = (groups[0]["tickers"]
+            if groups and groups[0]["weight_pct"] >= BLOC_REFERENCE_MIN_PCT else None)
     reference = portfolio_returns
     if bloc:
         reference = []
@@ -528,7 +627,8 @@ def analyze(holdings: list, history: list, sales: Optional[list] = None,
         "threshold": CORRELATION_THRESHOLD,
         # Only worth telling her about the cap once it is actually throwing days away;
         # until then "32 days, the last 90 days only" is two numbers explaining nothing.
-        "window_trimmed": len(dates) < len(recorded),
+        "window_trimmed": window_trimmed,
+        "source": "closes" if closes else "recorded",
         "returns": max(_usable_days(s) for s in usable.values()),
         "from_date": since,
         "to_date": dates[-1],

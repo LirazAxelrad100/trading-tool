@@ -212,7 +212,8 @@ def weekly_email(holdings: list) -> None:
     active = main.active_only(holdings)
     scores, reports = weekly_check.finnhub_readings([h["ticker"] for h in active])
     try:
-        result = concentration.analyze(active, main.load_holdings_history(), main.load_sales_history())
+        result = concentration.analyze(active, main.load_holdings_history(), main.load_sales_history(),
+                                       closes=main.holdings_closes(active))
         groups = result.get("groups") or []
         bloc = None if result.get("error") else (groups[0] if groups else {})
     except Exception:

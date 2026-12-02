@@ -1012,7 +1012,7 @@ def watchlist_against_rules():
     money_total = active_total + cash_eur
     history, sales = load_holdings_history(), load_sales_history()
 
-    base = concentration.analyze(active, history, sales)
+    base = concentration.analyze(active, history, sales, closes=holdings_closes(active))
     bloc = base["groups"][0] if not base.get("error") and base.get("groups") else None
     # Each holding's own L&S closes, for the "moves with" line. A leftover fraction (VLO's
     # after a stop sold the whole shares) is not something she owns in any sense that matters.
@@ -2026,6 +2026,19 @@ def ls_closes_for(ticker: str, expected_eur: Optional[float] = None) -> dict:
     return closes
 
 
+def holdings_closes(holdings: list) -> dict:
+    """L&S closes for each holding with an ISIN, for concentration.analyze(). A holding L&S
+    can't price is left out and named there as excluded."""
+    out = {}
+    for h in holdings:
+        if h.get("isin"):
+            try:
+                out[h["ticker"]] = ls_tc.daily_closes(h["isin"])
+            except Exception:
+                pass
+    return out
+
+
 @app.get("/api/isin-lookup/{ticker}")
 def isin_lookup(ticker: str):
     """The ISIN for a ticker, found on Lang & Schwarz and confirmed by price (see
@@ -2073,10 +2086,18 @@ def compare_concentration(ticker: str, cached_only: bool = False):
     first time a ticker is checked on a given day, so it's triggered on demand, not on load.
     cached_only returns {"cached": False} instead of spending it, so the Risk modal can show
     a Check that already ran today."""
+    active = active_only(load_holdings())
+    ticker = ticker.strip().upper()
+    watched = next((w for w in load_watchlist() if w.get("ticker") == ticker), {})
+    try:
+        candidate_closes = ls_closes_for(ticker, watched.get("current_price"))
+    except Exception:
+        candidate_closes = {}
     try:
         return concentration.compare_candidate(
-            ticker, active_only(load_holdings()), load_holdings_history(), load_sales_history(),
+            ticker, active, load_holdings_history(), load_sales_history(),
             watchlist_history=load_watchlist_history(), cached_only=cached_only,
+            closes=holdings_closes(active), candidate_closes=candidate_closes,
         )
     except AlphaVantageError as e:
         raise HTTPException(status_code=502, detail=str(e))
@@ -2095,6 +2116,7 @@ def get_concentration():
         old=old,
         company_of={h["ticker"]: company_of(h["ticker"], universe) for h in old},
         cached_closes={h["ticker"]: alpha_vantage.cached_closes(h["ticker"]) for h in old},
+        closes=holdings_closes(holdings),
     )
 
 
