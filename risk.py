@@ -94,6 +94,17 @@ STOP_WIDTHS = [10, 15, 20, 25]
 # bought with the 10% default when a 10% stop would have sold it 10 times in 100 days.
 STOP_BY_LEVEL = {"Low": 10, "Moderate": 15, "High": 20, "Very high": 25}
 
+# Her second rule (2026-12-04): a NEW stock gets at most 15%. The wider width by swings is
+# only for a stock that has proven itself (up 25% from her buy, or one report that clearly
+# passed her "wrong if"): "a new one needs to gain for me to keep it". It applies to new
+# purchases only — holdings she already has keep their stops. A proven holding is a judgement
+# made with her, not something the tool detects, so nothing here widens a stop by itself.
+NEW_STOP_MAX = 15
+
+
+def new_stop_width(level: str) -> int:
+    return min(STOP_BY_LEVEL[level], NEW_STOP_MAX)
+
 
 def stop_default(ticker: str) -> dict:
     """Volatility level, the user's stop width for it, and how often that width would have
@@ -102,13 +113,14 @@ def stop_default(ticker: str) -> dict:
     vol = compute_volatility(ticker)
     if vol.get("error"):
         return vol
-    width = STOP_BY_LEVEL[vol["label"]]
+    width = new_stop_width(vol["label"])
     stops = stop_history(ticker)
     return {
         "level": vol["label"],
         "annualized_pct": vol["annualized_pct"],
         "typical_daily_move_pct": stops.get("typical_daily_move_pct"),
         "width": width,
+        "level_width": STOP_BY_LEVEL[vol["label"]],
         "fires": (stops.get("fires") or {}).get(width),
         "days": stops.get("days"),
     }
@@ -129,7 +141,9 @@ def level_from_cache(ticker: str, days: int = 90, closes_by_date: Optional[dict]
     returns = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
     annualized_pct = statistics.pstdev(returns) * math.sqrt(252) * 100
     label = next((lbl for cutoff, lbl in VOL_BANDS if annualized_pct < cutoff), "Very high")
-    return {"level": label, "width": STOP_BY_LEVEL[label], "as_of": dates[-1]}
+    # Used for watch-list candidates, i.e. new purchases, so the new-stock cap applies.
+    return {"level": label, "width": new_stop_width(label), "level_width": STOP_BY_LEVEL[label],
+            "as_of": dates[-1]}
 
 
 def stop_history(ticker: str, cached_only: bool = False) -> dict:

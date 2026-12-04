@@ -2237,7 +2237,11 @@ async function loadStopDefault() {
       : ` A ${d.width}% stop would have sold it ${d.fires === 0 ? "no times" : d.fires === 1 ? "once" : `${d.fires} times`} in the last ${d.days} trading days.`;
   hint.innerHTML = `<strong>${escapeHtml(ticker)}: ${LEVEL_WORDS[d.level]} volatility</strong>${
     d.typical_daily_move_pct != null ? `, a typical day moves ${euDec1.format(d.typical_daily_move_pct)}%` : ""
-  }. Your rule for that level: a <strong>${d.width}%</strong> stop below the buy-in.${fires} You can type over it.`;
+  }. ${
+    d.level_width > d.width
+      ? `Your rule for a new stock: at most <strong>${d.width}%</strong> below the buy-in (the ${d.level_width}% for ${LEVEL_WORDS[d.level]} swings only once it has proven itself).`
+      : `Your rule for that level: a <strong>${d.width}%</strong> stop below the buy-in.`
+  }${fires} You can type over it.`;
   applyStopDefault();
 }
 
@@ -2893,12 +2897,16 @@ function watchRuleLine(row) {
   const r = watchRules.rules;
   const parts = [];
   if (row.level) {
+    const capped = row.level_width > row.width;
+    const stopWhy = capped
+      ? `${row.level} swings, but a new stock gets at most ${row.width}% (${row.level_width}% only once it has proven itself).`
+      : `${row.level} swings, so your stop loss is ${row.width}%.`;
     const why =
       row.limited_by === "risk"
-        ? `${row.level} swings, so your stop loss is ${row.width}%. ${ruleEur(row.amount)} × ${row.width}% = ${ruleEur(row.stop_loss_eur)}, the most you want to lose on one stock.`
-        : `${r.target_pct}% of your portfolio. ${row.level} swings, so your stop loss is ${row.width}%.`;
+        ? `${stopWhy} ${ruleEur(row.amount)} × ${row.width}% = ${ruleEur(row.stop_loss_eur)}, the most you want to lose on one stock.`
+        : `${r.target_pct}% of your portfolio. ${stopWhy}`;
     parts.push(`Your rules: <strong title="${escapeHtml(why)}">${ruleEur(row.amount)}</strong>`);
-    parts.push(`<span title="${escapeHtml(row.level)} swings — your stop loss for that level.">stop loss ${row.width}%</span>`);
+    parts.push(`<span title="${escapeHtml(stopWhy)}">stop loss ${row.width}%</span>`);
     parts.push(
       `<span class="price-down" title="Before tax. A loss goes into your loss pot and lowers the tax on later profits, so it costs you about a quarter less in the end. A gap overnight can sell below the stop loss.">−${ruleEur(row.stop_loss_eur)}</span> if it fires`
     );
