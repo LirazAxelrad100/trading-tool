@@ -1342,6 +1342,34 @@ def apply_ls_tc_price(holding: dict) -> bool:
     return True
 
 
+def apply_ls_tc_last_close(holding: dict) -> bool:
+    """At weekends: set the price to Friday's final Lang & Schwarz price, from L&S's daily
+    history, and Today % to Friday's own move. Her question (2026-12-05): the tool read
+    ~0,9% above Trade Republic on a Saturday, because it kept the last refresh of Friday
+    *daytime* while TR showed Friday's last price, after NVDA/PLTR/WDC fell further in the
+    evening. The weekend guard stays for the live tick (L&S quotes then with a stale
+    previous-day reference); a close from the history series is a real price.
+    Only the close of the last weekday counts: on a holiday Friday there is none, and the
+    stored price is left alone. Returns True if applied."""
+    isin = holding.get("isin")
+    if not isin:
+        return False
+    closes = ls_tc.daily_closes(isin)
+    if len(closes) < 2:
+        return False
+    today = date.today()
+    last_weekday = (today - timedelta(days=max(1, today.weekday() - 4))).isoformat()  # Sat → Fri, Sun → Fri
+    days = sorted(closes)
+    if days[-1] != last_weekday:
+        return False
+    price, before = closes[days[-1]], closes[days[-2]]
+    holding["day_change_pct"] = price / before - 1 if before else None
+    update_price(holding, price)
+    for k in ("price_anchor", "anchor_fx_rate", "anchor_previous_close_usd"):
+        holding.pop(k, None)
+    return True
+
+
 def update_consensus(holding: dict, entry: dict) -> None:
     """entry is a consensus_store entry (already has "average" computed) — the single
     shared fetch, not an independent one, so this holding's number matches whatever
@@ -1436,9 +1464,10 @@ def refresh_holding_price(holding_id: str, override_price_check: bool = False):
     holding = find_holding(holdings, holding_id)
 
     if prices.is_weekend():
-        # No exchange is open — nothing real to fetch. Leave price/day_change_pct
-        # exactly as they were; still refresh consensus since that's not tied to
-        # market hours. See prices.is_weekend().
+        # No exchange is open, so no live tick is trusted (see prices.is_weekend()). Friday's
+        # final L&S price is, so take that (apply_ls_tc_last_close); without an ISIN the
+        # price stays as it was. Consensus still refreshes, it isn't tied to market hours.
+        apply_ls_tc_last_close(holding)
         try:
             update_consensus(holding, consensus_store.refresh(holding["ticker"]))
             save_holdings(holdings)
@@ -1509,9 +1538,9 @@ def refresh_all_prices():
     results = []
     for holding in holdings:
         if weekend:
-            # No exchange is open — nothing real to fetch. Leave price/day_change_pct
-            # exactly as they were; still refresh consensus since that's not tied to
-            # market hours. See prices.is_weekend().
+            # No live tick is trusted at weekends; Friday's final L&S price is
+            # (apply_ls_tc_last_close). Consensus still refreshes. See prices.is_weekend().
+            apply_ls_tc_last_close(holding)
             try:
                 update_consensus(holding, consensus_store.refresh(holding["ticker"]))
             except PriceError:

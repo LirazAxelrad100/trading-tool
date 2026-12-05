@@ -350,10 +350,13 @@ def run() -> bool:
     errors = []
 
     for holding in holdings:
-        # No exchange is open at weekends, so there is nothing real to fetch — the same
-        # rule as the web refresh (prices.is_weekend()). The stops are still checked
-        # against the stored price.
-        if not weekend:
+        # No live tick is trusted at weekends — the same rule as the web refresh
+        # (prices.is_weekend()) — so the stops are checked against Friday's close.
+        if weekend:
+            # Friday's final L&S price, from its daily history (main.apply_ls_tc_last_close):
+            # the last daytime refresh can be well off it after a moving Friday evening.
+            main.apply_ls_tc_last_close(holding)
+        else:
             try:
                 price_holding(holding, get_rate)
             except prices.PriceError as e:
