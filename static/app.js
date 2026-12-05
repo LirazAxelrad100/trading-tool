@@ -866,8 +866,8 @@ function renderConsensusModal(ticker, consensus, noDataHint) {
 
   const consensusSection = consensus
     ? `
-      <p class="total-line">Average rating: <strong>${consensus.average.toFixed(2)}</strong> (${consensusLabel(consensus.average)})</p>
-      <p class="subtitle">Scale: 1 = Strong Buy, 5 = Strong Sell. Period: ${consensus.period}.</p>
+      <p class="total-line">Average rating: <strong>${fmt(consensus.average)}</strong> (${consensusLabel(consensus.average)})</p>
+      <p class="subtitle">On a scale from 1 (strong buy) to 5 (strong sell). Ratings as of ${fmtDate(consensus.period)}.</p>
       <table class="consensus-table">
         <tr><td>Strong buy</td><td>${consensus.strong_buy}</td></tr>
         <tr><td>Buy</td><td>${consensus.buy}</td></tr>
