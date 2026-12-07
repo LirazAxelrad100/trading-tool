@@ -44,7 +44,7 @@ TICKERS_REFRESH_DAYS = 30
 WINDOW_DAYS = 365
 MAX_FILINGS = 150  # a very active company files hundreds; the newest year is what matters
 PAUSE_SECONDS = 0.15
-PARSE_VERSION = 2  # bump when parse_form4() learns a field, so cached filings are re-read
+PARSE_VERSION = 3  # bump when parse_form4() learns a field, so cached filings are re-read
 # Filings that come *before* shares are sold: a registration (a big holder can't sell a block
 # quickly without one) or a tender offer. The sale prospectus (424B) and the holder's own trade
 # report (Form 4) only arrive once the block is sold, too late to act on, so they are left out.
@@ -135,6 +135,7 @@ def parse_form4(xml: str) -> dict:
     """The parts of one Form 4 that matter here: who, their role, whether the filing is
     marked as made under a 10b5-1 plan, and each share transaction."""
     root = ET.fromstring(xml)
+    issuer = _text(root, "issuer/issuerCik")
     owners = root.findall("reportingOwner")
     names = [_text(o, "reportingOwnerId/rptOwnerName") for o in owners]
     rel = owners[0].find("reportingOwnerRelationship") if owners else None
@@ -163,7 +164,8 @@ def parse_form4(xml: str) -> dict:
             "note_tax": any(k in text for k in ("tax withholding", "sell-to-cover", "sell to cover",
                                                 "cover tax", "not represent a discretionary")),
         })
-    return {"v": PARSE_VERSION, "name": " / ".join(n for n in names if n), "title": title, "plan": plan, "trades": trades}
+    return {"v": PARSE_VERSION, "issuer": int(issuer) if issuer and issuer.isdigit() else None,
+            "name": " / ".join(n for n in names if n), "title": title, "plan": plan, "trades": trades}
 
 
 def _form4(cik: int, filing: dict, cache: dict) -> Optional[dict]:
@@ -172,6 +174,7 @@ def _form4(cik: int, filing: dict, cache: dict) -> Optional[dict]:
         url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{key.replace('-', '')}/{filing['doc']}"
         try:
             cache[key] = parse_form4(_get(url).text)
+            cache["_changed"] = True
         except (InsiderError, ET.ParseError):
             return None  # one unreadable filing should not cost the whole summary
     return cache[key]
@@ -209,7 +212,6 @@ def summary(ticker: str) -> dict:
         return {"error": f"{ticker} files no insider reports with the SEC (not a US-listed company)."}
     filings = _filings(ticker, cik)
     cache = _load(FORM4_CACHE_FILE)
-    before = len(cache)
     since = (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
 
     bought, own_timing = {}, {}
@@ -221,7 +223,10 @@ def summary(ticker: str) -> dict:
     try:
         for f in filings:
             doc = _form4(cik, f, cache)
-            if not doc:
+            # A company that owns shares in others files Form 4s as *their* holder, and those
+            # sit in its own filing list: UBER's included Uber selling $1,1bn of Aurora and
+            # buying into Lime, read as Uber insiders trading Uber (found 2026-12-07).
+            if not doc or doc.get("issuer") != cik:
                 continue
             vested = [date.fromisoformat(t["date"]) for t in doc["trades"] if t["code"] == "M" and t["date"]]
             for t in doc["trades"]:
@@ -243,7 +248,9 @@ def summary(ticker: str) -> dict:
                     s = own_timing.setdefault(doc["name"], {"name": doc["name"], "title": doc["title"], "value": 0.0})
                     s["value"] += value
     finally:
-        if len(cache) != before:
+        # A re-parse after a PARSE_VERSION bump replaces entries rather than adding them, so
+        # counting entries missed it; the flag catches both.
+        if cache.pop("_changed", False):
             FORM4_CACHE_FILE.write_text(json.dumps(cache))
 
     by_value = lambda d: sorted(d.values(), key=lambda p: -p["value"])
