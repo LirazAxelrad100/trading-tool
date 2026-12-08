@@ -23,6 +23,9 @@ from pathlib import Path
 PROJECT_DIR = Path(__file__).parent
 DATA_DIR = PROJECT_DIR / "data"
 EXTRA_FILES = [PROJECT_DIR / "CLAUDE.md"]  # untracked since 22.09.2026 — see the docstring
+# Written-by-hand folders inside data/ (her rules and research, the area notes split out of
+# CLAUDE.md on 08.12.2026). The *.json glob below never reached them, so they had no backup.
+EXTRA_DIRS = [DATA_DIR / "notes", DATA_DIR / "research"]
 BACKUP_ROOT = Path.home() / "Documents" / "trading-tool-backups"
 KEEP_DAYS = 30
 
@@ -39,6 +42,9 @@ def main() -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for f in files:
         shutil.copy2(f, dest / f.name)
+    for d in EXTRA_DIRS:
+        if d.is_dir():
+            shutil.copytree(d, dest / d.name, dirs_exist_ok=True)
 
     # Rotate: keep the newest KEEP_DAYS snapshots. Names are ISO dates, so they sort
     # chronologically as strings.
