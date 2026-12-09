@@ -2239,8 +2239,8 @@ async function loadStopDefault() {
     d.typical_daily_move_pct != null ? `, a typical day moves ${euDec1.format(d.typical_daily_move_pct)}%` : ""
   }. ${
     d.level_width > d.width
-      ? `Your rule for a new stock: at most <strong>${d.width}%</strong> below the buy-in (the ${d.level_width}% for ${LEVEL_WORDS[d.level]} swings only once it has proven itself).`
-      : `Your rule for that level: a <strong>${d.width}%</strong> stop below the buy-in.`
+      ? `Your rule for a new stock: <strong>${d.width}%</strong> below the buy-in, staying there until it is up 25% (then the ${d.level_width}% for ${LEVEL_WORDS[d.level]} swings, following the price).`
+      : `Your rule for that level: a <strong>${d.width}%</strong> stop below the buy-in, staying there until it is up 25%.`
   }${fires} You can type over it.`;
   applyStopDefault();
 }
@@ -2382,6 +2382,26 @@ function renderFlag(id, result) {
     return;
   }
 
+  // Her rule (2026-12-09): a new stock's stop loss stays 15% under the buy price until it is
+  // up 25%. Then it has proven itself, and its stop loss can follow the price at the width
+  // for its swings. One offer; nothing changes until she confirms.
+  if (result.proven && result.proven_new_stop) {
+    const flag = document.createElement("div");
+    flag.id = `flag-${id}`;
+    flag.className = "panel flag";
+    flag.innerHTML = `
+      <div class="line"><strong>${result.ticker}</strong> — up ${fmtPct(result.gain_pct)} from your buy price: it has proven itself</div>
+      <div class="line">Your rule: its stop loss can now follow the price at ${result.proven_width}% (${LEVEL_WORDS[result.proven_level] || result.proven_level} swings).</div>
+      <div class="line">Stop loss: ${fmt(result.current_stop)} → <strong>${fmt(result.proven_new_stop)}</strong></div>
+      <div class="actions">
+        <button onclick="confirmProven('${id}', ${result.new_price}, ${result.proven_new_stop})">Confirm — I updated the stop at my broker</button>
+        <button class="secondary" onclick="document.getElementById('flag-${id}').remove()">Dismiss</button>
+      </div>
+    `;
+    flagsDiv.prepend(flag);
+    return;
+  }
+
   // Nothing to decide: no line under the row any more (2026-11-24). Distance to the stop and
   // next year's profit live in the Stop loss and Next year tabs below the table.
   if (!result.triggered) return;
@@ -2472,6 +2492,20 @@ async function refreshAllPrices() {
 async function resetTrailingStop(id, newReferenceHigh, newStopPrice) {
   if (!confirm(`Reset reference high to ${fmt(newReferenceHigh)} and stop loss to ${fmt(newStopPrice)}?`)) return;
   await confirmHolding(id, newReferenceHigh, newStopPrice);
+}
+
+async function confirmProven(id, newReferenceHigh, newStopPrice) {
+  const res = await fetch(`${API}/${id}/proven`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ new_reference_high: newReferenceHigh, new_stop_price: newStopPrice }),
+  });
+  if (!res.ok) {
+    alert((await res.json()).detail || "Could not save the new stop loss.");
+    return;
+  }
+  document.getElementById(`flag-${id}`)?.remove();
+  await render();
 }
 
 async function confirmHolding(id, newReferenceHigh, newStopPrice) {

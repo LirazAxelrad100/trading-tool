@@ -101,6 +101,17 @@ STOP_BY_LEVEL = {"Low": 10, "Moderate": 15, "High": 20, "Very high": 25}
 # made with her, not something the tool detects, so nothing here widens a stop by itself.
 NEW_STOP_MAX = 15
 
+# Her third rule (2026-12-09), on how that 15% behaves: it is counted from the BUY PRICE and
+# stays there, instead of trailing the high. "I am willing to lose more on gains already made
+# than on a stock with no gains made." So a new holding (`stop_from_buy`) gets no trailing
+# suggestions until it is up PROVEN_GAIN from her average buy price; then the tool offers the
+# width for its swings, trailing from that day's price. The other way to prove itself (a
+# report that clearly passed her "wrong if") stays a judgement made with her.
+# Tested on the past year's L&S closes: for wild stocks (NET, CRWD, S) a trailing 15% sold
+# on almost every buy day within 3 months, usually near the buy price; from the buy price it
+# fired on about a third to a half, at a real 13–18% loss. For calm ones it barely differs.
+PROVEN_GAIN = 0.25
+
 
 def new_stop_width(level: str) -> int:
     return min(STOP_BY_LEVEL[level], NEW_STOP_MAX)

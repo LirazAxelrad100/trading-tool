@@ -63,6 +63,13 @@ def eu_pct(ratio: float) -> str:
 
 
 def format_breakout(result: dict) -> str:
+    if result.get("proven"):
+        return (
+            f"{result['ticker']}: up {eu_pct(result['gain_pct'])} from your buy price, so it has "
+            f"proven itself. Its stop loss can now follow the price at {result['proven_width']}% "
+            f"({result['proven_level'].lower()} swings): {eu_num(result['proven_new_stop'])} "
+            f"(now {eu_num(result['current_stop'])})."
+        )
     return (
         f"{result['ticker']}: up {eu_pct(result['pct_move'])} "
         f"({eu_num(result['old_high'])} -> {eu_num(result['new_price'])}). "
@@ -370,6 +377,10 @@ def run() -> bool:
         if result["stop_hit"]:
             stop_hits.append(result)
         elif result["triggered"]:
+            breakouts.append(result)
+        elif result.get("proven") and result.get("proven_new_stop"):
+            # Her rule (2026-12-09): a new stock up 25% has proven itself. Listed with the
+            # trailing updates, since the action is the same: move the stop at the broker.
             breakouts.append(result)
 
     # Write back only what this run changed, onto the file as it is now — the web app may

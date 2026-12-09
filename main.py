@@ -341,6 +341,7 @@ class HoldingUpdate(BaseModel):
     isin: Optional[str] = None
     broker: Optional[str] = None
     cost_note: Optional[str] = None
+    stop_from_buy: Optional[bool] = None
 
 
 class LotIn(BaseModel):
@@ -462,6 +463,10 @@ def create_holding(holding: HoldingIn):
     if old:
         new_holding["group"] = "old"
         new_holding["stop_price"] = None
+    else:
+        # Her rule (2026-12-09, risk.PROVEN_GAIN): a new stock's stop loss stays at its buy
+        # price minus 15% until it is up 25%. Buying more later keeps whatever stop it has.
+        new_holding["stop_from_buy"] = True
     if holding.cost_note:
         new_holding["cost_note"] = holding.cost_note.strip()
     # An ETF is taxed as a fund (30% of a gain tax-free, its own loss pot), so the sale and
@@ -1278,6 +1283,28 @@ def evaluate_trailing(holding: dict, current_price: float) -> dict:
     triggered = pct_move >= TRIGGER_THRESHOLD
     pct_above_stop = (current_price - stop_price) / stop_price
 
+    # A new stock's stop stays at buy price − 15% (risk.PROVEN_GAIN): no trailing suggestion
+    # until it is up 25% from her average buy price. Then one offer to trail at its swings width.
+    from_buy = bool(holding.get("stop_from_buy"))
+    cost = holding.get("cost_basis")
+    proven = bool(from_buy and cost and current_price >= cost * (1 + risk.PROVEN_GAIN))
+    if from_buy:
+        triggered = False
+    proven_width = proven_new_stop = proven_level = None
+    if proven:
+        vol = None
+        try:
+            closes = ls_closes_for(holding["ticker"])
+            vol = risk.level_from_cache(holding["ticker"], closes_by_date=closes) if len(closes) >= 40 else None
+        except Exception:
+            vol = None
+        vol = vol or risk.level_from_cache(holding["ticker"])
+        if vol:
+            proven_level = vol["level"]
+            proven_width = vol["level_width"]
+            # Never lower than today's stop: proving itself can only raise the floor.
+            proven_new_stop = max(stop_price, current_price * (1 - proven_width / 100))
+
     growth = zacks_import.overlay_growth(holding["ticker"])
     result = {
         "id": holding["id"],
@@ -1306,6 +1333,12 @@ def evaluate_trailing(holding: dict, current_price: float) -> dict:
         "this_fy_est": growth.get("this_fy_est"),
         "next_fy_est": growth.get("next_fy_est"),
         "growth_as_of": growth.get("growth_as_of"),
+        "stop_from_buy": from_buy,
+        "gain_pct": (current_price / cost - 1) if cost else None,
+        "proven": proven,
+        "proven_level": proven_level,
+        "proven_width": proven_width,
+        "proven_new_stop": proven_new_stop,
     }
     if triggered:
         result["suggested_new_stop"] = current_price * (1 - holding["trailing_pct"])
@@ -1602,6 +1635,23 @@ def confirm_trailing_stop(holding_id: str, req: ConfirmRequest):
     holding = find_holding(holdings, holding_id)
     holding["reference_high"] = req.new_reference_high
     holding["stop_price"] = req.new_stop_price
+    save_holdings(holdings)
+    return holding
+
+
+@app.post("/api/holdings/{holding_id}/proven")
+def confirm_proven(holding_id: str, req: ConfirmRequest):
+    """A new stock is up 25% (risk.PROVEN_GAIN) and she moved its stop at the broker: from
+    here it trails like any proven holding, at the width the request's stop implies."""
+    holdings = load_holdings()
+    holding = find_holding(holdings, holding_id)
+    if req.new_stop_price >= req.new_reference_high:
+        raise HTTPException(status_code=422, detail="The stop loss must be below the price.")
+    holding["reference_high"] = req.new_reference_high
+    holding["stop_price"] = req.new_stop_price
+    holding["trailing_pct"] = (req.new_reference_high - req.new_stop_price) / req.new_reference_high
+    holding.pop("stop_from_buy", None)
+    holding["proven_on"] = date.today().isoformat()
     save_holdings(holdings)
     return holding
 
