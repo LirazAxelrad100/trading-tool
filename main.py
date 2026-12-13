@@ -992,6 +992,27 @@ def rule_links(candidate: dict, holding_closes: dict) -> dict:
     return {"days": days, "pairs": pairs} if pairs else {}
 
 
+CLIMB_DAYS = 63  # about 3 months of trading days
+
+
+def climb_reading(closes: dict, growth: dict) -> dict:
+    """How far the price climbed over the last ~3 months (L&S closes, EUR), next to next
+    year's expected profit growth (her Zacks Growth export). Her rules review, 13.12.2026:
+    the four buys that had climbed 80%+ in the 3 months before (LQDA, STX, HPE, INTC) all
+    fell within a month and were sold at a loss, so she set a line at 70% (`max_rise_3m_pct`
+    in sizing_rules.json). The growth beside it is her idea, "how much of the estimate was
+    already done": shown, not a rule yet, since stored estimates only start on 26.10.2026
+    and the past losers can't be tested. Whole percent in both fields. {} when too short."""
+    days = sorted(closes)
+    if len(days) <= CLIMB_DAYS:
+        return {}
+    out = {"rise_3m_pct": (closes[days[-1]] / closes[days[-1 - CLIMB_DAYS]] - 1) * 100}
+    if (growth.get("this_fy_est") or 0) > 0 and growth.get("growth_next_year_pct") is not None:
+        out["growth_next_pct"] = growth["growth_next_year_pct"]
+        out["growth_as_of"] = growth.get("growth_as_of")
+    return out
+
+
 @app.get("/api/watchlist/rules")
 def watchlist_against_rules():
     """Each watch-list ticker measured against her own sizing rules: the most her rules allow
@@ -1083,6 +1104,7 @@ def watchlist_against_rules():
         elif best:
             row["bloc"] = "too_few_days"
             row["bloc_days"] = best["days"]
+        row.update(climb_reading(ls_closes, zacks_import.overlay_growth(ticker)))
         rows.append(row)
     # The winners' rule: no automatic cap, but a holding past the review line is named.
     review = [

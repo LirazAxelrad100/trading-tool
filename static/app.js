@@ -2991,6 +2991,25 @@ function watchRuleLine(row) {
   else if (row.bloc === "too_few_days")
     parts.push(`<span class="subtitle">how it moves: ${row.bloc_days} of ${watchRules.min_days || 20} days so far</span>`);
   else if (row.level) parts.push(`<span class="subtitle">how it moves: press Check above the table</span>`);
+  // How far it already climbed, against next year's expected profit growth (her rules review,
+  // 13.12.2026). Past her line it is amber: wait, or name it as an exception. The growth
+  // comparison is information only until there are cases to judge it by.
+  if (typeof row.rise_3m_pct === "number") {
+    const line = r.max_rise_3m_pct;
+    const over = line != null && row.rise_3m_pct > line;
+    const g = row.growth_next_pct;
+    const wp = (v) => `${v > 0 ? "+" : ""}${euIntFormat.format(Math.round(v))}%`;
+    const vsGrowth =
+      typeof g === "number"
+        ? `, expected profit growth next year ${wp(g)}${row.rise_3m_pct > g && g > 0 ? ": the price already rose more than that" : ""}`
+        : "";
+    const why = over
+      ? `Your line (13.12.2026): a stock up more than ${line}% in 3 months waits, or you name it as an exception. The four buys that had climbed 80% or more (LQDA, STX, HPE, INTC) all fell within a month.`
+      : `Lang & Schwarz closes over about 3 months. Your line is ${line}%.`;
+    parts.push(
+      `<span class="${over ? "sig-mid" : ""}" title="${escapeHtml(why + (typeof g === "number" ? ` Expected growth from your Zacks Growth export of ${fmtDate(row.growth_as_of)}.` : ""))}">${wp(row.rise_3m_pct)} in 3 months${over ? `, over your ${line}% line` : ""}${vsGrowth}</span>`
+    );
+  }
   return parts.join(" · ");
 }
 
