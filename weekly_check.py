@@ -26,6 +26,7 @@ Sent once per week, on the first daily run from Monday 08:00 (daily_check.weekly
 
 import csv
 import json
+import os
 import re
 import shutil
 from datetime import date, datetime, timedelta
@@ -274,6 +275,110 @@ def market_lag(closes: dict, market: dict, bought: str) -> Optional[dict]:
     return {"stock": stock, "market": mkt, "gap": stock - mkt, "since_buy": since_buy, "start": start}
 
 
+# ---------- the "numbers up, price not yet" test (13.12.2026) ----------
+# Her question in the rules review: her best buys came *before* a stock's big climb (VLO in
+# June, TSM in September), when profit estimates were rising and the price hadn't followed.
+# Can that be spotted? Estimates are stored only from 26.10.2026, so it can't be tested on the
+# past. This records it going forward instead: every Monday, each watch-list stock with its
+# 4-week estimate change and price change, flagged when the estimate rose and the price barely
+# moved; one and three months later, what it did against the S&P 500 fund. Every stock is
+# recorded, flagged or not, so the flagged ones have something to be compared with.
+LEAD_TEST_FILE = DATA_DIR / "lead_test.json"
+LEAD_EST_UP = 0.02      # next year's estimate up 2% or more…
+LEAD_PRICE_MAX = 0.05   # …while the price rose less than 5% (or fell)
+LEAD_WINDOW = 27        # about 4 weeks of exports
+LEAD_MIN_WINDOW = 13    # a newer watch-list stock is read over 2+ weeks meanwhile
+LEAD_AFTER = (("1m", 28), ("3m", 91))
+
+
+def load_lead_test() -> list:
+    return json.loads(LEAD_TEST_FILE.read_text()) if LEAD_TEST_FILE.exists() else []
+
+
+def save_lead_test(records: list) -> None:
+    tmp = LEAD_TEST_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(records, indent=1))
+    os.replace(tmp, LEAD_TEST_FILE)
+
+
+def lead_reading(points: dict, closes: dict, today: date) -> Optional[dict]:
+    """One stock's estimate change and price change over the same ~4 weeks of exports. None
+    when it isn't in a recent export (dropped from her Zacks portfolio: its last estimate is old)."""
+    if not points or not closes:
+        return None
+    latest = max(points)
+    if (today - date.fromisoformat(latest)).days > STALE_DAYS:
+        return None
+    base = _point_before(points, latest, LEAD_WINDOW) or _point_before(points, latest, LEAD_MIN_WINDOW)
+    if not base or not base[1].get("next") or base[1]["next"] <= 0 or points[latest].get("next") is None:
+        return None
+    p0, p1 = _close_on(closes, base[0]), _close_on(closes, latest)
+    if not p0 or not p1:
+        return None
+    est, price = points[latest]["next"] / base[1]["next"] - 1, p1[1] / p0[1] - 1
+    return {"from": base[0], "to": latest, "est_change": est, "price_change": price,
+            "flagged": est >= LEAD_EST_UP and price < LEAD_PRICE_MAX}
+
+
+def lead_test_week(records: list, tickers: list, closes_by: dict, market: dict, today: date) -> tuple:
+    """This week's readings added (once per ISO week) and older ones' results filled in.
+    Returns (records, this week's flagged, results completed this week)."""
+    hist, week = _load_history(), today.strftime("%G-W%V")
+    records = [dict(r) for r in records]
+    done = []
+    for r in records:
+        for label, days in LEAD_AFTER:
+            key = f"after_{label}"
+            target = (date.fromisoformat(r["on"]) + timedelta(days=days)).isoformat()
+            if key in r or target > today.isoformat():
+                continue
+            s, m = _close_on(closes_by.get(r["ticker"]) or {}, target), _close_on(market, target)
+            if s and m and r.get("price") and r.get("market"):
+                r[key] = {"stock": s[1] / r["price"] - 1, "market": m[1] / r["market"] - 1}
+                done.append((r, label))
+    flagged = []
+    if not any(r["week"] == week for r in records):
+        m_now = _close_on(market, today.isoformat())
+        for t in tickers:
+            closes = closes_by.get(t) or {}
+            reading = lead_reading(hist.get(t) or {}, closes, today)
+            now = _close_on(closes, today.isoformat())
+            if not reading or not now or not m_now:
+                continue
+            records.append({"ticker": t, "week": week, "on": today.isoformat(), "price": now[1],
+                            "market": m_now[1], **reading})
+            if reading["flagged"]:
+                flagged.append(records[-1])
+    return records, flagged, done
+
+
+def lead_test_lines(records: list, flagged: list, done: list) -> list:
+    """The email's part: this week's flagged stocks, and the score so far."""
+    lines = []
+    for r in flagged:
+        lines.append(f"  - {r['ticker']}: next year's estimate {_pct(r['est_change'])} since {_d(r['from'])}, "
+                     f"price {_pct(r['price_change'])}.")
+    for r, label in done:
+        if r["flagged"]:
+            a = r[f"after_{label}"]
+            lines.append(f"  - Result, {r['ticker']} (flagged {_d(r['on'])}), {'1 month' if label == '1m' else '3 months'} later: "
+                         f"{_pct(a['stock'])}, S&P 500 fund {_pct(a['market'])}.")
+    score = []
+    for label, name in (("1m", "a month"), ("3m", "3 months")):
+        key = f"after_{label}"
+        f = [r for r in records if r["flagged"] and key in r]
+        o = [r for r in records if not r["flagged"] and key in r]
+        if f:
+            beat = lambda rs: sum(1 for r in rs if r[key]["stock"] > r[key]["market"])
+            score.append(f"after {name}, {beat(f)} of {len(f)} flagged beat the S&P 500 fund"
+                         + (f" (not flagged: {beat(o)} of {len(o)})" if o else ""))
+    if score:
+        lines.append("  So far: " + "; ".join(score) + ".")
+    if not lines:
+        return []
+    return ["Test: estimates up, price not yet (watch list; a test, not a reason to buy):"] + lines + [""]
+
+
 def _usd_words(v: float) -> str:
     """'$1,0 million', '$350 thousand', as usdWords() in app.js."""
     if v >= 1e9:
@@ -301,7 +406,8 @@ def _growth(point: dict) -> Optional[float]:
 def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optional[dict] = None,
           reports: Optional[dict] = None, bloc: Optional[dict] = None, review_pct: Optional[float] = None,
           watch_closes: Optional[dict] = None, market_closes: Optional[dict] = None,
-          clusters: Optional[dict] = None, today: Optional[date] = None) -> dict:
+          clusters: Optional[dict] = None, lead_closes: Optional[dict] = None,
+          today: Optional[date] = None) -> dict:
     """Subject, body, and the ranks and Opportunities B scores to remember for next week.
     `closes_for(holding)` returns {date: close}; `scores` is {ticker: composite} (computed by
     the caller, since it costs Finnhub calls)."""
@@ -502,6 +608,9 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
             body.append(f"  - {t} ({'holding' if t in held else 'watch list'}): {len(c['people'])} insiders bought {when}, "
                         f"{_usd_words(c['value'])} together: {_roles(c['people'])}.")
         body.append("")
+    lead_records, flagged_lead, lead_done = lead_test_week(
+        load_lead_test(), list(watch_closes or {}), lead_closes or watch_closes or {}, market_closes or {}, today)
+    body += lead_test_lines(lead_records, flagged_lead, lead_done)
     if raised:
         body.append("Next year's estimate raised this week: " + " · ".join(raised) + ".")
     if quiet:
@@ -514,7 +623,8 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
             "scores": {t: v for t, v in scores.items() if v is not None},
             "periods": {**seen_periods, **{t: r["period"] for t, r in reports.items() if r}},
             "bloc_pct": bloc["weight_pct"] if bloc and bloc.get("tickers") else None,
-            "insider_clusters": seen_clusters + [f"{t}:{c['start']}" for t, c in new_clusters.items()]}
+            "insider_clusters": seen_clusters + [f"{t}:{c['start']}" for t, c in new_clusters.items()],
+            "lead_test": lead_records}
 
 
 def due(state: dict, today: Optional[date] = None) -> bool:

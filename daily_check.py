@@ -243,15 +243,25 @@ def weekly_email(holdings: list) -> None:
             clusters[t] = insiders.summary(t).get("cluster")
         except Exception:
             pass
+    # The "estimates up, price not yet" test also needs closes for stocks recorded earlier and
+    # since removed from the watch list, so their results can still be filled in.
+    lead_closes = dict(watch_closes)
+    for r in weekly_check.load_lead_test():
+        if r["ticker"] not in lead_closes and not all(f"after_{l}" in r for l, _ in weekly_check.LEAD_AFTER):
+            try:
+                lead_closes[r["ticker"]] = main.ls_closes_for(r["ticker"])
+            except Exception:
+                lead_closes[r["ticker"]] = {}
     report = weekly_check.build(
         active, growth,
         lambda h: ls_tc.daily_closes(h["isin"]) if h.get("isin") else {}, state,
         scores=scores, reports=reports, bloc=bloc, review_pct=review_pct,
         watch_closes=watch_closes, market_closes=ls_tc.daily_closes(weekly_check.MARKET_ISIN),
-        clusters=clusters,
+        clusters=clusters, lead_closes=lead_closes,
     )
     if send_email_with_retry(report["subject"], report["body"]):
         weekly_check.mark_sent(report)
+        weekly_check.save_lead_test(report["lead_test"])
 
 
 def export_reminder_email() -> None:
