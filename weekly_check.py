@@ -320,7 +320,79 @@ def lead_reading(points: dict, closes: dict, today: date) -> Optional[dict]:
             "flagged": est >= LEAD_EST_UP and price < LEAD_PRICE_MAX}
 
 
-def lead_test_week(records: list, tickers: list, closes_by: dict, market: dict, today: date) -> tuple:
+LEAD_THIN = 2           # this many analysts or fewer: one or two people's number
+LEAD_BROAD = 5          # this many or more: broad
+LEAD_SECTOR_FELL = -0.03  # the sector's move over the same weeks that counts as falling
+LEAD_GAP = 0.05           # 5 points between stock and sector count as apart
+
+
+# The SPDR S&P U.S. Select Sector UCITS funds on Lang & Schwarz, one per sector (EUR closes,
+# like the stocks, so a sector and a stock are compared on the same days in the same
+# currency). Finnhub's 13-week returns were tried first and differed from L&S closes by 7-16
+# points (SNPS +9,5% against +26%), so they're not used. No fund for real estate.
+SECTOR_FUND_ISIN = {
+    "Communication Services": "IE00BFWFPX50",
+    "Consumer Discretionary": "IE00BWBXM278",
+    "Consumer Staples": "IE00BWBXM385",
+    "Energy": "IE00BWBXM492",
+    "Financials": "IE00BWBXM500",
+    "Health Care": "IE00BWBXM617",
+    "Industrials": "IE00BWBXM724",
+    "Materials": "IE00BWBXM831",
+    "Information Technology": "IE00BWBXM948",
+    "Utilities": "IE00BWBXMB69",
+}
+
+
+def lead_context(ticker: str, broker: dict, reading: dict) -> dict:
+    """What turns the two numbers into a reading (her words, 13.12: "it's just summarising
+    data, but no insights"): how many analysts stand behind the estimate (Broker export),
+    and what the stock's sector did over the same weeks as the estimate change. Fields are
+    left out when unknown."""
+    out = {}
+    row = broker.get(ticker)
+    if row:
+        out["analysts"] = int(sum(_num(_col(row, c)) or 0 for c in ("# Buy", "# Hold", "# Sell")))
+    try:
+        import ls_tc
+        import sectors
+        sector = sectors.ticker_sector(ticker)
+        isin = SECTOR_FUND_ISIN.get(sector)
+        if isin:
+            closes = ls_tc.daily_closes(isin)
+            a, b = _close_on(closes, reading["from"]), _close_on(closes, reading["to"])
+            if a and b:
+                out.update({"sector": sector, "sector_change": b[1] / a[1] - 1})
+    except Exception:
+        pass  # the reading says less, the line still goes out
+    return out
+
+
+def lead_kind(c: dict) -> str:
+    """One plain reading, from a few fixed cases. Describes; never says buy."""
+    n, s, sec = c.get("analysts"), c.get("stock_change"), c.get("sector_change")
+    if n is not None and n <= LEAD_THIN:
+        return "thin"
+    if s is not None and sec is not None:
+        if s <= sec - LEAD_GAP:
+            return "lags_sector"
+        if sec <= LEAD_SECTOR_FELL and s >= sec + LEAD_GAP and (n or 0) >= LEAD_BROAD:
+            return "like_tsm"
+        return "with_sector"
+    return "unknown"
+
+
+LEAD_READING = {
+    "thin": "Thin: one or two people's number. Check who raised it, and why.",
+    "lags_sector": "It lags its own sector while its numbers improved: the market may doubt the estimate, or know something. Find out why first.",
+    "like_tsm": "Like TSM in September: broad support from analysts, and it holds up while its sector falls.",
+    "with_sector": "It moves with its sector, so the flat price is the sector's mood more than the company.",
+    "unknown": "Not enough to read it: no analyst count or sector move this week.",
+}
+
+
+def lead_test_week(records: list, tickers: list, closes_by: dict, market: dict, today: date,
+                   broker: Optional[dict] = None, context=lead_context) -> tuple:
     """This week's readings added (once per ISO week) and older ones' results filled in.
     Returns (records, this week's flagged, results completed this week)."""
     hist, week = _load_history(), today.strftime("%G-W%V")
@@ -348,6 +420,9 @@ def lead_test_week(records: list, tickers: list, closes_by: dict, market: dict, 
             records.append({"ticker": t, "week": week, "on": today.isoformat(), "price": now[1],
                             "market": m_now[1], **reading})
             if reading["flagged"]:
+                # Kept with the record, so the score can later say which reading worked.
+                c = {**context(t, broker or {}, reading), "stock_change": reading["price_change"]}
+                records[-1].update({"context": c, "reading": lead_kind(c)})
                 flagged.append(records[-1])
     return records, flagged, done
 
@@ -356,8 +431,18 @@ def lead_test_lines(records: list, flagged: list, done: list) -> list:
     """The email's part: this week's flagged stocks, and the score so far."""
     lines = []
     for r in flagged:
-        lines.append(f"  - {r['ticker']}: next year's estimate {_pct(r['est_change'])} since {_d(r['from'])}, "
+        c = r.get("context") or {}
+        facts = []
+        if c.get("analysts") is not None:
+            facts.append(f"{c['analysts']} analyst{'s' if c['analysts'] != 1 else ''} cover it")
+        if c.get("sector_change") is not None:
+            facts.append(f"its sector ({c['sector']}) {_pct(c['sector_change'])} over the same weeks")
+        lines.append(f"  - {r['ticker']}: next year's profit estimate {_pct(r['est_change'])} since {_d(r['from'])}, "
                      f"price {_pct(r['price_change'])}.")
+        if facts:
+            said = "; ".join(facts)
+            lines.append(f"    {said[0].upper()}{said[1:]}.")
+        lines.append(f"    {LEAD_READING[r.get('reading', 'unknown')]}")
     for r, label in done:
         if r["flagged"]:
             a = r[f"after_{label}"]
@@ -609,7 +694,8 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
                         f"{_usd_words(c['value'])} together: {_roles(c['people'])}.")
         body.append("")
     lead_records, flagged_lead, lead_done = lead_test_week(
-        load_lead_test(), list(watch_closes or {}), lead_closes or watch_closes or {}, market_closes or {}, today)
+        load_lead_test(), list(watch_closes or {}), lead_closes or watch_closes or {}, market_closes or {}, today,
+        broker=broker)
     body += lead_test_lines(lead_records, flagged_lead, lead_done)
     if raised:
         body.append("Next year's estimate raised this week: " + " · ".join(raised) + ".")
