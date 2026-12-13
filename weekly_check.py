@@ -377,7 +377,7 @@ def lead_kind(c: dict) -> str:
         if s <= sec - LEAD_GAP:
             return "lags_sector"
         if sec <= LEAD_SECTOR_FELL and s >= sec + LEAD_GAP and (n or 0) >= LEAD_BROAD:
-            return "like_tsm"
+            return "holds_up"
         return "with_sector"
     return "unknown"
 
@@ -385,7 +385,9 @@ def lead_kind(c: dict) -> str:
 LEAD_READING = {
     "thin": "Thin: one or two people's number. Check who raised it, and why.",
     "lags_sector": "It lags its own sector while its numbers improved: the market may doubt the estimate, or know something. Find out why first.",
-    "like_tsm": "Like TSM in September: broad support from analysts, and it holds up while its sector falls.",
+    # Not named after TSM: checked 13.12, TSM in Sept 2026 moved with tech (−1,3% vs −2,8%
+    # before the buy, +9,5% vs +10,6% after), so it was never this case.
+    "holds_up": "Broad support from analysts, and it holds up while its sector falls: the better numbers may be what's holding it up.",
     "with_sector": "It moves with its sector, so the flat price is the sector's mood more than the company.",
     "unknown": "Not enough to read it: no analyst count or sector move this week.",
 }
