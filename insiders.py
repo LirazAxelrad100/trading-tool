@@ -50,6 +50,42 @@ PARSE_VERSION = 3  # bump when parse_form4() learns a field, so cached filings a
 # report (Form 4) only arrive once the block is sold, too late to act on, so they are left out.
 EARLY_SALE_FORMS = ("S-1", "S-3", "SC TO")
 PAY_DAYS = 3  # a sale this soon after an exercise is the exercise being cashed in
+# A cluster buy (her request, 13.12.2026, from a Zacks article): several different insiders
+# buying on the market within a few weeks, the strongest insider sign. Buys on different days
+# of the same week are easy to miss one filing at a time.
+CLUSTER_PEOPLE = 3
+CLUSTER_DAYS = 30
+
+
+def find_cluster(buys: list) -> Optional[dict]:
+    """The latest cluster among `buys` ({date, name, title, value}): CLUSTER_PEOPLE or more
+    different people within CLUSTER_DAYS. Overlapping windows are merged into one span, so a
+    cluster that kept going is reported once, with everyone in it. None when there is none."""
+    buys = sorted(buys, key=lambda b: b["date"])
+    spans = []
+    for i, b in enumerate(buys):
+        start = date.fromisoformat(b["date"])
+        window = [x for x in buys[i:] if (date.fromisoformat(x["date"]) - start).days <= CLUSTER_DAYS]
+        if len({x["name"] for x in window}) < CLUSTER_PEOPLE:
+            continue
+        if spans and window[0]["date"] <= spans[-1][-1]["date"]:
+            spans[-1] = spans[-1] + [x for x in window if x not in spans[-1]]
+        else:
+            spans.append(window)
+    if not spans:
+        return None
+    span = spans[-1]
+    people = {}
+    for x in span:
+        p = people.setdefault(x["name"], {"name": x["name"], "title": x["title"], "value": 0.0})
+        p["value"] += x["value"]
+    return {
+        "start": span[0]["date"],
+        "end": span[-1]["date"],
+        "days": (date.fromisoformat(span[-1]["date"]) - date.fromisoformat(span[0]["date"])).days + 1,
+        "value": sum(x["value"] for x in span),
+        "people": sorted(people.values(), key=lambda p: -p["value"]),
+    }
 
 
 class InsiderError(Exception):
@@ -214,7 +250,7 @@ def summary(ticker: str) -> dict:
     cache = _load(FORM4_CACHE_FILE)
     since = (date.today() - timedelta(days=WINDOW_DAYS)).isoformat()
 
-    bought, own_timing = {}, {}
+    bought, own_timing, buys = {}, {}, []
     # tax: sold automatically to pay the tax on vesting stock pay. scheduled: under a 10b5-1
     # plan. own_timing: everything else, including exercising options and selling at once,
     # since when to exercise is the insider's choice (options_part says how much of it was).
@@ -237,6 +273,7 @@ def summary(ticker: str) -> dict:
                 if t["code"] == "P":
                     p = bought.setdefault(doc["name"], {"name": doc["name"], "title": doc["title"], "value": 0.0})
                     p["value"] += value
+                    buys.append({"date": t["date"], "name": doc["name"], "title": doc["title"], "value": value})
                 elif t["note_tax"]:
                     sold["tax"] += value
                 elif t["note_plan"] or doc["plan"]:
@@ -260,6 +297,7 @@ def summary(ticker: str) -> dict:
         "filings": len(filings),
         "bought": by_value(bought),
         "bought_value": sum(p["value"] for p in bought.values()),
+        "cluster": find_cluster(buys),
         "sold": sold,
         "sold_value": sum(sold.values()),
         "own_timing_from_options": options_part,

@@ -1484,8 +1484,16 @@ function renderInsiders(r) {
       .join("")}</ul>`;
   const strong = !r.bought.length && r.own_timing.length >= 2 && r.own_timing.some((p) => SENIOR_TITLE.test(p.title || ""));
 
+  // A cluster (13.12.2026): several different insiders buying within a few weeks, the strongest
+  // insider sign. It leads, whatever else they did.
+  const c = r.cluster;
+  const clusterWhen = c && (c.days === 1 ? `on ${fmtDate(c.start)}` : `within ${c.days} days (${fmtDate(c.start)} – ${fmtDate(c.end)})`);
+
   let point, pointCls;
-  if (r.bought.length && s.own_timing > 0) {
+  if (c) {
+    point = `${c.people.length} insiders bought ${clusterWhen}. Several buying at once is the strongest insider sign: a reason to look closer, not a reason to buy.`;
+    pointCls = "sig-pos";
+  } else if (r.bought.length && s.own_timing > 0) {
     point = "Insiders both bought and sold. The buying is the stronger sign.";
     pointCls = "sig-pos";
   } else if (r.bought.length) {
@@ -1506,6 +1514,21 @@ function renderInsiders(r) {
   }
 
   const lines = [];
+  // Who, as roles only: the names follow in the "Bought" line just below.
+  if (c) {
+    const counts = {};
+    c.people.forEach((p) => {
+      const role = personRole(p.title) || "insider";
+      counts[role] = (counts[role] || 0) + 1;
+    });
+    const roles = Object.entries(counts)
+      .sort((a, b) => (a[0] === "board member") - (b[0] === "board member"))
+      .map(([role, n]) => (n === 1 ? role : `${n} ${role}s`));
+    const who = roles.length > 1 ? `${roles.slice(0, -1).join(", ")} and ${roles[roles.length - 1]}` : roles[0];
+    lines.push(
+      `<li><strong class="sig-pos" title="Three or more different insiders buying on the market within 30 days.">Bought together ${clusterWhen}: ${usdWords(c.value)}</strong>, ${escapeHtml(who)}.</li>`
+    );
+  }
   lines.push(
     r.bought.length
       ? `<li><strong class="sig-pos">Bought with their own money: ${usdWords(r.bought_value)}</strong>${people(r.bought)}</li>`

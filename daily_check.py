@@ -235,11 +235,20 @@ def weekly_email(holdings: list) -> None:
             watch_closes[it["ticker"]] = main.ls_closes_for(it["ticker"], it.get("current_price"))
         except Exception:
             pass  # a ticker L&S doesn't carry is simply not checked
+    # Insiders buying together, for holdings and the watch list. A ticker SEC doesn't know
+    # (non-US) or a failed read is left out rather than stopping the email.
+    clusters = {}
+    for t in dict.fromkeys([h["ticker"] for h in active] + [it["ticker"] for it in main.load_watchlist()]):
+        try:
+            clusters[t] = insiders.summary(t).get("cluster")
+        except Exception:
+            pass
     report = weekly_check.build(
         active, growth,
         lambda h: ls_tc.daily_closes(h["isin"]) if h.get("isin") else {}, state,
         scores=scores, reports=reports, bloc=bloc, review_pct=review_pct,
         watch_closes=watch_closes, market_closes=ls_tc.daily_closes(weekly_check.MARKET_ISIN),
+        clusters=clusters,
     )
     if send_email_with_retry(report["subject"], report["body"]):
         weekly_check.mark_sent(report)

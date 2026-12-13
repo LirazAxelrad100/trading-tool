@@ -57,6 +57,7 @@ LAG_MIN_DAYS = 90  # a shorter window (recent purchase) says too little
 # Lang & Schwarz (free, no cap); the euro rate leaks in a little, which is her money's view.
 MARKET_ISIN = "IE00B5BMR087"  # iShares Core S&P 500 UCITS ETF (Acc)
 MARKET_CUE_DAYS = 10
+CLUSTER_RECENT_DAYS = 30  # an insider cluster older than this is history, not news
 
 
 # ---------- estimate history ----------
@@ -273,6 +274,24 @@ def market_lag(closes: dict, market: dict, bought: str) -> Optional[dict]:
     return {"stock": stock, "market": mkt, "gap": stock - mkt, "since_buy": since_buy, "start": start}
 
 
+def _usd_words(v: float) -> str:
+    """'$1,0 million', '$350 thousand', as usdWords() in app.js."""
+    if v >= 1e9:
+        return f"${v / 1e9:.1f} billion".replace(".", ",")
+    if v >= 1e6:
+        return f"${v / 1e6:.1f} million".replace(".", ",")
+    return f"${round(v / 1e3)} thousand" if v >= 1e3 else f"${round(v)}"
+
+
+def _roles(people: list) -> str:
+    """'Chief Executive Officer, 3 board members': who bought, as titles; SEC's 'Director' is a board member."""
+    counts = {}
+    for p in people:
+        role = "board member" if (p.get("title") or "").lower() == "director" else (p.get("title") or "insider")
+        counts[role] = counts.get(role, 0) + 1
+    return ", ".join(r if n == 1 else f"{n} {r}s" for r, n in sorted(counts.items(), key=lambda x: x[0] == "board member"))
+
+
 def _growth(point: dict) -> Optional[float]:
     if point and point.get("this") and point["this"] > 0 and point.get("next") is not None:
         return point["next"] / point["this"] - 1
@@ -282,7 +301,7 @@ def _growth(point: dict) -> Optional[float]:
 def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optional[dict] = None,
           reports: Optional[dict] = None, bloc: Optional[dict] = None, review_pct: Optional[float] = None,
           watch_closes: Optional[dict] = None, market_closes: Optional[dict] = None,
-          today: Optional[date] = None) -> dict:
+          clusters: Optional[dict] = None, today: Optional[date] = None) -> dict:
     """Subject, body, and the ranks and Opportunities B scores to remember for next week.
     `closes_for(holding)` returns {date: close}; `scores` is {ticker: composite} (computed by
     the caller, since it costs Finnhub calls)."""
@@ -295,6 +314,7 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
     broker, broker_date = latest_export("broker")
     checkpoints = json.loads(CHECKPOINTS_FILE.read_text()) if CHECKPOINTS_FILE.exists() else []
     last_ranks = state.get("ranks") or {}
+    held = {h["ticker"] for h in holdings}
 
     flagged, quiet, raised, ranks = [], [], [], {}
     export_days, compared_days = set(), set()
@@ -470,6 +490,18 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
             watch_ws.append(f"{t}: {w_text(w)}")
     if watch_ws:
         body += ["On your watch list:"] + [f"  - {x}" for x in watch_ws] + [""]
+    # Insiders buying together (13.12.2026): each cluster said once, while it is recent.
+    seen_clusters = state.get("insider_clusters") or []
+    new_clusters = {t: c for t, c in (clusters or {}).items()
+                    if c and f"{t}:{c['start']}" not in seen_clusters
+                    and (today - date.fromisoformat(c["end"])).days <= CLUSTER_RECENT_DAYS}
+    if new_clusters:
+        body.append("Insiders buying together (the strongest insider sign; a reason to look, not to buy):")
+        for t, c in new_clusters.items():
+            when = f"on {_d(c['start'])}" if c["days"] == 1 else f"within {c['days']} days ({_d(c['start'])} – {_d(c['end'])})"
+            body.append(f"  - {t} ({'holding' if t in held else 'watch list'}): {len(c['people'])} insiders bought {when}, "
+                        f"{_usd_words(c['value'])} together: {_roles(c['people'])}.")
+        body.append("")
     if raised:
         body.append("Next year's estimate raised this week: " + " · ".join(raised) + ".")
     if quiet:
@@ -481,7 +513,8 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
     return {"subject": subject, "body": "\n".join(body), "ranks": ranks,
             "scores": {t: v for t, v in scores.items() if v is not None},
             "periods": {**seen_periods, **{t: r["period"] for t, r in reports.items() if r}},
-            "bloc_pct": bloc["weight_pct"] if bloc and bloc.get("tickers") else None}
+            "bloc_pct": bloc["weight_pct"] if bloc and bloc.get("tickers") else None,
+            "insider_clusters": seen_clusters + [f"{t}:{c['start']}" for t, c in new_clusters.items()]}
 
 
 def due(state: dict, today: Optional[date] = None) -> bool:
@@ -497,7 +530,7 @@ def load_state() -> dict:
 def mark_sent(report: dict, today: Optional[date] = None) -> None:
     today = today or date.today()
     STATE_FILE.write_text(json.dumps({"last_week": today.strftime("%G-W%V"), "sent_on": today.isoformat(),
-                                      **{k: report.get(k) for k in ("ranks", "scores", "periods", "bloc_pct")}}, indent=1))
+                                      **{k: report.get(k) for k in ("ranks", "scores", "periods", "bloc_pct", "insider_clusters")}}, indent=1))
 
 
 def export_reminder(growth_imported_at: Optional[str], today: Optional[date] = None) -> Optional[dict]:
