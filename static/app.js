@@ -2922,9 +2922,22 @@ const ruleEur = (n) => euIntFormat.format(Math.round(n / 10) * 10);
 let watchRulesMissing = [];
 let watchRulesNote = ""; // what the last Check did, shown until the next one
 
+// The amount and stop loss every row shares, or null when they differ. Since every new stock
+// gets the same 15% stop (09.12.2026), each row read the same amount, "stop loss 15%" and the
+// same loss, identical on every line (her note, 13.12.2026). Said once above the table instead;
+// a row shows its own only if it differs.
+function watchCommonRule(d) {
+  const sized = d.rows.filter((row) => row.level);
+  if (!sized.length) return null;
+  const { amount, width, stop_loss_eur } = sized[0];
+  const same = sized.every((row) => Math.round(row.amount) === Math.round(amount) && row.width === width);
+  return same ? { amount, width, stop_loss_eur } : null;
+}
+
 function renderWatchRules(d) {
   const host = document.getElementById("watch-rules");
   const r = d.rules;
+  const common = watchCommonRule(d);
   const missing = d.rows.filter((row) => !row.level || !row.bloc || row.bloc === "too_few_days").map((row) => row.ticker);
   watchRulesMissing = missing;
   const review = d.review.length
@@ -2934,7 +2947,11 @@ function renderWatchRules(d) {
     : "";
   host.innerHTML = `<p class="subtitle"><strong>Your rules:</strong> about ${r.target_pct}% per stock (${ruleEur(
     ((d.money_total ?? d.active_total) * r.target_pct) / 100
-  )} today, ${r.target_pct}% of your holdings plus cash), less for wild stocks, so a stop loss never loses more than ${ruleEur(r.max_stop_loss_eur)}.${
+  )} today, ${r.target_pct}% of your holdings plus cash)${
+    common
+      ? `. A new stock's stop loss is ${common.width}% below the buy price: <span class="price-down" title="Before tax. A loss goes into your loss pot and lowers the tax on later profits, so it costs you about a quarter less in the end. A gap overnight can sell below the stop loss.">−${ruleEur(common.stop_loss_eur)}</span> if it fires.`
+      : `, less for wild stocks, so a stop loss never loses more than ${ruleEur(r.max_stop_loss_eur)}.`
+  }${
     d.bloc
       ? ` No new AI companies. ${escapeHtml(d.bloc.tickers.join(" · "))} move together on price, and the line under each ticker says if it moves with them.`
       : " No new AI companies. The line under each ticker says if its price moves with something you own."
@@ -2950,10 +2967,46 @@ function renderWatchRules(d) {
 // One line under a watch-list row: the amount her rules allow, her stop loss, what she would
 // lose if it fired, and whether it joins her AI group. "Stop loss" throughout — the same words
 // as the rest of the tool; a second name for the same thing only added confusion.
+// A price link that rounds to the 0,50 bar gets three decimals: FET (0,501) "moves with" and
+// CRWD (0,496) "leans towards" both read 0,50, which looked like a contradiction (13.12.2026).
+const linkEuFormat3 = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+function fmtLink(c) {
+  return fmt(c) === fmt(0.5) && c !== 0.5 ? linkEuFormat3.format(c) : fmt(c);
+}
+
 function watchRuleLine(row) {
   const r = watchRules.rules;
   const parts = [];
-  if (row.level) {
+  const common = watchCommonRule(watchRules);
+  if (row.level && typeof row.worst_fall_3m_pct === "number") {
+    // How hard it swings: the one thing that differs per row. Amber only when it fell well
+    // past its own sector (her idea, 13.12.2026): against the 15% stop loss 17 of 21 rows were
+    // amber, and against the market 20 of 21, so the colour told her nothing.
+    const pct = (v) => `${euIntFormat.format(Math.round(v))}%`;
+    const past = -row.worst_fall_3m_pct > row.width;
+    const hasSector = typeof row.sector_fall_3m_pct === "number";
+    const gap = watchRules.sector_fall_gap ?? 10;
+    const alone = hasSector && row.worst_fall_3m_pct <= row.sector_fall_3m_pct - gap;
+    const why = [
+      `Biggest fall from a high to a later low over about 3 months (Lang & Schwarz closes).`,
+      hasSector
+        ? `Its sector (${row.sector}) fell ${pct(row.sector_fall_3m_pct)} at most over the same days. ${
+            alone
+              ? `Amber: it fell ${gap}+ points deeper than its sector, so most of the fall was the company's own.`
+              : `Close to its sector, so most of the fall was the sector's mood.`
+          }`
+        : `No sector fund to compare with.`,
+      `Bought at that high, your ${row.width}% stop loss would have ${past ? "sold it" : "held"}. A day's low can go deeper than its close.`,
+    ].join(" ");
+    parts.push(
+      `<span class="${alone ? "sig-mid" : ""}" title="${escapeHtml(why)}">${escapeHtml(row.level.toLowerCase())} swings, worst fall in 3 months ${pct(
+        row.worst_fall_3m_pct
+      )}${hasSector ? `, its sector ${pct(row.sector_fall_3m_pct)}` : ""}</span>`
+    );
+  }
+  if (row.level && common) {
+    // Amount and stop loss are said once above the table.
+  } else if (row.level) {
     const capped = row.level_width > row.width;
     const stopWhy = capped
       ? `${row.level} swings, but a new stock gets at most ${row.width}% (${row.level_width}% only once it has proven itself).`
@@ -2976,13 +3029,14 @@ function watchRuleLine(row) {
   // and her #tags hold it. The one extra note is a stock moving with something she owns
   // outside that group: PBF with VLO is the DK situation again.
   // Shown only when what it moves with is 25%+ of her holdings (see "small" below), so the
-  // share is the point of the line and is said in it.
+  // share is the point of the line. It leads, the names are on hover (her call, 13.12.2026):
+  // each row listed its own holdings, which read as a different block on every row.
   const withList = escapeHtml((row.bloc_with || [row.bloc_closest && row.bloc_closest.ticker]).join(" · "));
   const withPct = Math.round(row.bloc_weight_pct || 0);
   if (row.bloc === "joins" || row.bloc === "moves_with")
-    parts.push(`<span class="sig-mid" title="Price link ${fmt(row.bloc_closest.correlation)} with ${escapeHtml(row.bloc_closest.ticker)} over ${row.bloc_days} days. On a bad day for them it would likely fall too, whatever the company does.">moves with ${withList}, ${withPct}% of your holdings</span>`);
+    parts.push(`<span class="sig-mid" title="Moves with ${withList}. Strongest: ${escapeHtml(row.bloc_closest.ticker)}, price link ${fmtLink(row.bloc_closest.correlation)} over ${row.bloc_days} days. On a bad day for them it would likely fall too, whatever the company does.">moves with ${withPct}% of your holdings</span>`);
   else if (row.bloc === "leans")
-    parts.push(`<span title="Price link ${fmt(row.bloc_closest.correlation)} with ${escapeHtml(row.bloc_closest.ticker)} over ${row.bloc_days} days, just under the ${fmt(0.5)} bar. Not one position, but not independent either.">leans towards ${withList}, ${withPct}% of your holdings</span>`);
+    parts.push(`<span title="Leans towards ${withList}. Strongest: ${escapeHtml(row.bloc_closest.ticker)}, price link ${fmtLink(row.bloc_closest.correlation)} over ${row.bloc_days} days, just under the ${fmt(0.5)} bar. Not one position, but not independent either.">leans towards ${withPct}% of your holdings</span>`);
   else if (row.bloc === "own")
     parts.push(`<span title="Closest: ${escapeHtml(row.bloc_closest.ticker)}, price link ${fmt(row.bloc_closest.correlation)} over ${row.bloc_days} days. Measured against what you own today.">moves on its own</span>`);
   // "small": it moves with something, but that is under 25% of her active money, so it is

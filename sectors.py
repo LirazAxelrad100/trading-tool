@@ -85,6 +85,24 @@ TRADING_DAYS_3M = 63
 AV_RATE_SLEEP = 13
 
 
+# The SPDR S&P U.S. Select Sector UCITS funds on Lang & Schwarz, one per sector (EUR closes,
+# like the stocks, so a sector and a stock are compared on the same days in the same
+# currency). Finnhub's 13-week returns were tried first and differed from L&S closes by 7-16
+# points (SNPS +9,5% against +26%), so they're not used. No fund for real estate.
+SECTOR_FUND_ISIN = {
+    "Communication Services": "IE00BFWFPX50",
+    "Consumer Discretionary": "IE00BWBXM278",
+    "Consumer Staples": "IE00BWBXM385",
+    "Energy": "IE00BWBXM492",
+    "Financials": "IE00BWBXM500",
+    "Health Care": "IE00BWBXM617",
+    "Industrials": "IE00BWBXM724",
+    "Materials": "IE00BWBXM831",
+    "Information Technology": "IE00BWBXM948",
+    "Utilities": "IE00BWBXMB69",
+}
+
+
 def _load_json(path: Path, default):
     return json.loads(path.read_text()) if path.exists() else default
 

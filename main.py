@@ -1013,6 +1013,51 @@ def climb_reading(closes: dict, growth: dict) -> dict:
     return out
 
 
+def worst_fall_reading(closes: dict) -> dict:
+    """The deepest fall from a high to a later low over the last ~3 months of L&S closes,
+    whole percent (negative). Her ask (13.12.2026): the rules line read the same amount, stop
+    loss and loss on every row, since every new stock gets the same 15% stop. What differs is
+    how hard each one swings, and this says it against that 15%: bought at that high, her stop
+    loss (counted from the buy price) would have sold it. Closes only: a day's low can go
+    deeper, so a stop can fire on a fall that reads a little under the line here."""
+    days = sorted(closes)
+    if len(days) <= CLIMB_DAYS:
+        return {}
+    peak, worst = 0.0, 0.0
+    for d in days[-1 - CLIMB_DAYS:]:
+        peak = max(peak, closes[d])
+        worst = min(worst, closes[d] / peak - 1)
+    return {"worst_fall_3m_pct": worst * 100}
+
+
+# Her idea (13.12.2026): mark the falls her sector doesn't explain. Against the market it
+# marks nearly every row (a single stock always swings more than 500 together: 20 of 21 fell
+# more than the S&P's −9%), so it is against the stock's own sector fund, with a margin: 10
+# points deeper than the sector's own worst fall over the same days.
+SECTOR_FALL_GAP = 10
+
+
+def sector_fall_reading(ticker: str, cache: dict) -> dict:
+    """The worst fall of the ticker's sector fund (sectors.SECTOR_FUND_ISIN, L&S EUR closes)
+    over the same ~3 months. `cache` holds one reading per sector for the call. {} when the
+    sector is unknown or has no fund."""
+    try:
+        sector = sectors.ticker_sector(ticker)
+    except Exception:
+        return {}
+    isin = sectors.SECTOR_FUND_ISIN.get(sector)
+    if not isin:
+        return {}
+    if sector not in cache:
+        try:
+            cache[sector] = worst_fall_reading(ls_tc.daily_closes(isin)).get("worst_fall_3m_pct")
+        except Exception:
+            cache[sector] = None
+    if cache[sector] is None:
+        return {}
+    return {"sector": sector, "sector_fall_3m_pct": cache[sector]}
+
+
 @app.get("/api/watchlist/rules")
 def watchlist_against_rules():
     """Each watch-list ticker measured against her own sizing rules: the most her rules allow
@@ -1051,6 +1096,7 @@ def watchlist_against_rules():
 
 
     rows = []
+    sector_falls = {}  # one fund read per sector, not per row
     for it in load_watchlist():
         ticker = it["ticker"]
         row = {"ticker": ticker}
@@ -1105,6 +1151,9 @@ def watchlist_against_rules():
             row["bloc"] = "too_few_days"
             row["bloc_days"] = best["days"]
         row.update(climb_reading(ls_closes, zacks_import.overlay_growth(ticker)))
+        row.update(worst_fall_reading(ls_closes))
+        if "worst_fall_3m_pct" in row:
+            row.update(sector_fall_reading(ticker, sector_falls))
         rows.append(row)
     # The winners' rule: no automatic cap, but a holding past the review line is named.
     review = [
@@ -1114,7 +1163,8 @@ def watchlist_against_rules():
     ]
     review.sort(key=lambda r: -r["pct"])
     return {"rules": rules, "active_total": active_total, "cash": cash_eur, "money_total": money_total,
-            "bloc": bloc, "rows": rows, "review": review, "min_days": MIN_RULE_DAYS}
+            "bloc": bloc, "rows": rows, "review": review, "min_days": MIN_RULE_DAYS,
+            "sector_fall_gap": SECTOR_FALL_GAP}
 
 
 @app.post("/api/watchlist")

@@ -326,22 +326,7 @@ LEAD_SECTOR_FELL = -0.03  # the sector's move over the same weeks that counts as
 LEAD_GAP = 0.05           # 5 points between stock and sector count as apart
 
 
-# The SPDR S&P U.S. Select Sector UCITS funds on Lang & Schwarz, one per sector (EUR closes,
-# like the stocks, so a sector and a stock are compared on the same days in the same
-# currency). Finnhub's 13-week returns were tried first and differed from L&S closes by 7-16
-# points (SNPS +9,5% against +26%), so they're not used. No fund for real estate.
-SECTOR_FUND_ISIN = {
-    "Communication Services": "IE00BFWFPX50",
-    "Consumer Discretionary": "IE00BWBXM278",
-    "Consumer Staples": "IE00BWBXM385",
-    "Energy": "IE00BWBXM492",
-    "Financials": "IE00BWBXM500",
-    "Health Care": "IE00BWBXM617",
-    "Industrials": "IE00BWBXM724",
-    "Materials": "IE00BWBXM831",
-    "Information Technology": "IE00BWBXM948",
-    "Utilities": "IE00BWBXMB69",
-}
+# The sector funds moved to sectors.SECTOR_FUND_ISIN (13.12.2026), shared with the watch list.
 
 
 def lead_context(ticker: str, broker: dict, reading: dict) -> dict:
@@ -357,7 +342,7 @@ def lead_context(ticker: str, broker: dict, reading: dict) -> dict:
         import ls_tc
         import sectors
         sector = sectors.ticker_sector(ticker)
-        isin = SECTOR_FUND_ISIN.get(sector)
+        isin = sectors.SECTOR_FUND_ISIN.get(sector)
         if isin:
             closes = ls_tc.daily_closes(isin)
             a, b = _close_on(closes, reading["from"]), _close_on(closes, reading["to"])
