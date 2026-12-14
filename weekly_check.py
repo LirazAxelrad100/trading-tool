@@ -45,6 +45,10 @@ BACKUP_DIR = Path.home() / "Documents" / "trading-tool-backups"
 NEAR_STOP = 0.05  # within 5% above the stop loss
 REPORT_SOON_DAYS = 14  # time to write a decision question first
 ESTIMATE_MOVE = 0.005  # a change under 0,5% is rounding, not a revision
+# A cut worth a look (14.12.2026): LLY's −0,9% came from one high estimate leaving the
+# average while 8 analysts raised and 0 cut. Under 2% in a week (and not 2% over four weeks)
+# goes to "Smaller changes".
+ESTIMATE_CUT = 0.02
 GROWTH_LINE = 0.25  # her line (24.11): next year growing less than 25% on this year
 DOWN_DAYS = 5  # her line (24.11): five falling closes in a row
 SCORE_DROP = 0.05  # Opportunities B composite runs 0-1; smaller moves are one analyst
@@ -509,6 +513,8 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
     held = {h["ticker"] for h in holdings}
 
     flagged, quiet, raised, ranks = [], [], [], {}
+    smaller = []  # (ticker, line): context, not a warning (her point 14.12: three stocks
+    # flagged "worth a look" whose facts were fine made her worry for nothing)
     export_days, compared_days = set(), set()
     for h in holdings:
         t = h["ticker"]
@@ -542,22 +548,38 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
             # week after (MSFT, WST and BLCO were already under it when she set it).
             g_now, g_week = _growth(points[latest]), _growth(week[1]) if week else None
             if g_now is not None and g_week is not None and g_week >= GROWTH_LINE > g_now:
-                lines.append(f"Expected growth next year dropped under your 25% line: {_pct(g_week)} → {_pct(g_now)}.")
+                # Her point (14.12, TTWO): "dropped" read as a cut, when both years were raised
+                # and this year more. Say which year moved.
+                was, cur = week[1], points[latest]
+                ch_this = cur["this"] / was["this"] - 1 if was.get("this") else None
+                ch_next = cur["next"] / was["next"] - 1 if was.get("next") else None
+                why = ""
+                if ch_this is not None and ch_next is not None and ch_next > -ESTIMATE_MOVE and ch_this > ch_next:
+                    raised_next = "also raised" if ch_next >= ESTIMATE_MOVE else "about the same"
+                    why = (f", because this year's estimate was raised {_pct(ch_this)}"
+                           f" and next year's {raised_next} ({_pct(ch_next)}). Not a cut")
+                text = f"Expected growth next year now under your 25% line: {_pct(g_week)} → {_pct(g_now)}{why}"
+                # Raised, not cut: worth knowing against her line, not a warning.
+                (smaller.append((t, text[0].lower() + text[1:])) if why else lines.append(text + "."))
             # Since purchase: the estimate on the day she bought (or the earliest recorded).
             bought = (h.get("purchase_date") or "")[:10]
             if now is not None and bought:
                 before = [d for d in points if d <= bought]
                 base_day = max(before) if before else min(points)
                 base = points[base_day]["next"]
-                if base and base_day != latest and now / base - 1 <= -ESTIMATE_MOVE:
+                if base and base_day != latest and now / base - 1 <= -ESTIMATE_CUT:
                     when = f"when you bought ({_d(bought)})" if before else f"since {_d(base_day)}, the earliest recorded"
                     lines.append(f"Next year's estimate lower than {when}: ${_eu(base)} → ${_eu(now)} ({_pct(now / base - 1)}).")
             if week and now is not None and week[1]["next"]:
                 compared_days.add(week[0])
                 ch = now / week[1]["next"] - 1
                 if ch <= -ESTIMATE_MOVE:
-                    four = f", {_pct(now / month[1]['next'] - 1)} over four weeks" if month and month[1]["next"] else ""
-                    lines.append(f"Next year's estimate cut: ${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(ch)}{four}).")
+                    ch4 = now / month[1]["next"] - 1 if month and month[1]["next"] else None
+                    four = f", {_pct(ch4)} over four weeks" if ch4 is not None else ""
+                    if ch <= -ESTIMATE_CUT or (ch4 is not None and ch4 <= -ESTIMATE_CUT):
+                        lines.append(f"Next year's estimate cut: ${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(ch)}{four}).")
+                    else:
+                        smaller.append((t, f"next year's estimate slightly lower, ${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(ch)}{four})"))
                 elif ch >= ESTIMATE_MOVE:
                     raised.append(f"{t} {_pct(ch)}")
         # VLO's lesson (rules file, lesson 4): not cut is not the same as growing.
@@ -587,13 +609,13 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
             down = _num(_col(b, "Downgrades")) or 0
             abr_ch = _num(_col(b, "Change")) or 0
             if down:
-                lines.append(f"{int(down)} analyst downgrade{'s' if down > 1 else ''} this week.")
+                smaller.append((t, f"{int(down)} analyst downgrade{'s' if down > 1 else ''} this week"))
             elif abr_ch >= 0.1:
                 abr = _num(_col(b, "ABR"))
                 # Her point (14.12, BLCO 2,12 → 2,25): "worse" with "5 = strong sell" read like a
                 # move towards sell. Name where the average now sits instead.
-                lines.append(f"Analysts slightly less positive this week: {_eu(abr - abr_ch)} → {_eu(abr)}, "
-                             f"{_rating_words(abr)}.")
+                smaller.append((t, f"analysts slightly less positive: {_eu(abr - abr_ch)} → {_eu(abr)}, "
+                                   f"{_rating_words(abr)}"))
 
         # Price: stop loss and trend.
         price, stop = h.get("current_price"), h.get("stop_price")
@@ -633,7 +655,10 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
             written = any(cp.get("ticker") == t and cp.get("report_date") == report for cp in checkpoints)
             lines.append(f"Reports on {_d(report)}." + (" Your decision question is ready." if written else " No decision question written yet."))
 
-        (flagged.append((t, lines)) if lines else quiet.append(t))
+        if lines:
+            flagged.append((t, lines))
+        elif not any(s_t == t for s_t, _ in smaller):
+            quiet.append(t)
 
     head = [f"Weekly check — {today.strftime('%d.%m.%Y')}", ""]
     if export_days:
@@ -701,6 +726,8 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
         load_lead_test(), list(watch_closes or {}), lead_closes or watch_closes or {}, market_closes or {}, today,
         broker=broker)
     body += lead_test_lines(lead_records, flagged_lead, lead_done)
+    if smaller:
+        body += ["Smaller changes (context, not warnings):"] + [f"  - {t}: {l}." for t, l in smaller] + [""]
     if raised:
         body.append("Next year's estimate raised this week: " + " · ".join(raised) + ".")
     if quiet:
@@ -708,7 +735,7 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
     body += ["", "Facts only. Whether any of this changes your reason to own a stock is your call."]
 
     n = len(flagged)
-    subject = f"Weekly check: {n} holding{'s' if n != 1 else ''} worth a look" if n else "Weekly check: nothing new"
+    subject = f"Weekly check: {n} holding{'s' if n != 1 else ''} worth a look" if n else "Weekly check: nothing worth a look"
     return {"subject": subject, "body": "\n".join(body), "ranks": ranks,
             "scores": {t: v for t, v in scores.items() if v is not None},
             "periods": {**seen_periods, **{t: r["period"] for t, r in reports.items() if r}},
