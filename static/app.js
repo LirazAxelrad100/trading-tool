@@ -3922,6 +3922,15 @@ function saleChecks(i) {
     } else {
       out.push({ ok: false, text: `Your bank's profit is ${fmt(bankGain)}, the tool's is ${fmt(toolGain)}. Check the shares and the total.` });
     }
+  } else if (!has(i.gain) && has(toolGain) && read.sale && has(read.sale.performance)) {
+    // No Tax screen: the sale screen's Performance, which leaves out the sale fee (WST, 14.12).
+    const fee = has(read.sale.fee) ? read.sale.fee : 1;
+    const screenGain = read.sale.performance - fee;
+    out.push(
+      near(screenGain, toolGain, SALE_GAIN_TOLERANCE)
+        ? { ok: true, text: `Profit matches the sale screen: Performance ${fmt(read.sale.performance)} minus the ${fmt(fee)} fee is ${fmt(screenGain)}, the tool ${fmt(toolGain)}.` }
+        : { ok: false, text: `The sale screen's Performance minus the fee is ${fmt(screenGain)}, the tool's profit is ${fmt(toolGain)}. Check the shares and the total.` }
+    );
   }
 
   const taxScreen = read.sale_tax;
@@ -4788,8 +4797,17 @@ async function submitSell(overridePriceCheck = false) {
   }
 
   if (!overridePriceCheck) {
-    const warnings = saleChecks(i).filter(stopsConfirm).map((c) => c.text);
-    if (i.gain === null) warnings.push("The gross gain or loss is empty, so the tool can't check this sale against your bank.");
+    const checks = saleChecks(i);
+    const warnings = checks.filter(stopsConfirm).map((c) => c.text);
+    // With no gross gain, the sale screen's Performance is the check, when it could be read.
+    const checkedByScreen = checks.some((c) => c.text.includes("Performance"));
+    if (i.gain === null && !checkedByScreen) {
+      warnings.push(
+        i.read && i.read.sale && !i.read.sale_tax
+          ? "The sale screen's Performance couldn't be read and there is no Tax screen (Trade Republic takes a while to show it), so the tool can't check this sale's profit against your bank."
+          : "The gross gain or loss field is empty, so the tool can't check this sale's profit against your bank."
+      );
+    }
     if (warnings.length && !confirm(`${warnings.join("\n\n")}\n\nRecord the sale anyway?`)) return;
   }
 
