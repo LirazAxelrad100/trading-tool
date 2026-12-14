@@ -45,9 +45,9 @@ BACKUP_DIR = Path.home() / "Documents" / "trading-tool-backups"
 NEAR_STOP = 0.05  # within 5% above the stop loss
 REPORT_SOON_DAYS = 14  # time to write a decision question first
 ESTIMATE_MOVE = 0.005  # a change under 0,5% is rounding, not a revision
-# A cut worth a look (14.12.2026): LLY's −0,9% came from one high estimate leaving the
-# average while 8 analysts raised and 0 cut. Under 2% in a week (and not 2% over four weeks)
-# goes to "Smaller changes".
+# A cut worth a look, her rule 2 (14.12.2026): 2%+ under the estimate when she bought, or cut
+# two weeks in a row by 2%+ together. LLY's −0,9% (one high estimate leaving the average while
+# 8 analysts raised and 0 cut) is the kind that goes to "Smaller changes".
 ESTIMATE_CUT = 0.02
 GROWTH_LINE = 0.25  # her line (24.11): next year growing less than 25% on this year
 DOWN_DAYS = 5  # her line (24.11): five falling closes in a row
@@ -574,12 +574,19 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
                 compared_days.add(week[0])
                 ch = now / week[1]["next"] - 1
                 if ch <= -ESTIMATE_MOVE:
-                    ch4 = now / month[1]["next"] - 1 if month and month[1]["next"] else None
-                    four = f", {_pct(ch4)} over four weeks" if ch4 is not None else ""
-                    if ch <= -ESTIMATE_CUT or (ch4 is not None and ch4 <= -ESTIMATE_CUT):
-                        lines.append(f"Next year's estimate cut: ${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(ch)}{four}).")
+                    # Her rule 2 (14.12.2026: "since I got it … or perhaps both"): worth a look
+                    # when lower than when she bought (above), or cut two weeks in a row, 2%+
+                    # together. A single week's cut is context.
+                    prev = _point_before(points, week[0], 6)
+                    two = (prev and prev[1]["next"] and week[1]["next"] / prev[1]["next"] - 1 <= -ESTIMATE_MOVE
+                           and now / prev[1]["next"] - 1 <= -ESTIMATE_CUT)
+                    if two:
+                        lines.append(f"Next year's estimate cut two weeks in a row: ${_eu(prev[1]['next'])} → "
+                                     f"${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(now / prev[1]['next'] - 1)}). Your rule 2.")
                     else:
-                        smaller.append((t, f"next year's estimate slightly lower, ${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(ch)}{four})"))
+                        ch4 = now / month[1]["next"] - 1 if month and month[1]["next"] else None
+                        four = f", {_pct(ch4)} over four weeks" if ch4 is not None else ""
+                        smaller.append((t, f"next year's estimate lower this week, ${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(ch)}{four})"))
                 elif ch >= ESTIMATE_MOVE:
                     raised.append(f"{t} {_pct(ch)}")
         # VLO's lesson (rules file, lesson 4): not cut is not the same as growing.
