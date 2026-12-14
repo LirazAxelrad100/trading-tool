@@ -149,6 +149,20 @@ def _eu(n: float) -> str:
     return f"{n:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+RATING_WORDS = {1: "strong buy", 2: "buy", 3: "hold", 4: "sell", 5: "strong sell"}
+
+
+def _rating_words(abr: float) -> str:
+    """Where an average rating (1 strong buy … 5 strong sell) sits, in words: 2,25 reads
+    'between buy (2) and hold (3)', so a small move is not mistaken for a move to sell."""
+    low = max(1, min(5, int(abr)))
+    if abr - low < 0.05 or low == 5:
+        return f"at {RATING_WORDS[low]} ({low})"
+    if low + 1 - abr < 0.05:
+        return f"at {RATING_WORDS[low + 1]} ({low + 1})"
+    return f"between {RATING_WORDS[low]} ({low}) and {RATING_WORDS[low + 1]} ({low + 1})"
+
+
 def _pct(r: float, sign: bool = True) -> str:
     s = f"{abs(r) * 100:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".") + "%"
     return (("+" if r > 0 else "−" if r < 0 else "") + s) if sign else s
@@ -576,7 +590,10 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
                 lines.append(f"{int(down)} analyst downgrade{'s' if down > 1 else ''} this week.")
             elif abr_ch >= 0.1:
                 abr = _num(_col(b, "ABR"))
-                lines.append(f"Analysts' average rating worse this week: {abr - abr_ch:.2f} → {abr:.2f} (1 = strong buy, 5 = strong sell).".replace(".", ","))
+                # Her point (14.12, BLCO 2,12 → 2,25): "worse" with "5 = strong sell" read like a
+                # move towards sell. Name where the average now sits instead.
+                lines.append(f"Analysts slightly less positive this week: {_eu(abr - abr_ch)} → {_eu(abr)}, "
+                             f"{_rating_words(abr)}.")
 
         # Price: stop loss and trend.
         price, stop = h.get("current_price"), h.get("stop_price")
