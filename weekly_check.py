@@ -78,7 +78,8 @@ def record_estimates(growth: dict, on: str) -> None:
     for ticker, g in growth.items():
         if g.get("this_fy_est") is None and g.get("next_fy_est") is None:
             continue
-        hist.setdefault(ticker, {})[on] = {"this": g.get("this_fy_est"), "next": g.get("next_fy_est")}
+        hist.setdefault(ticker, {})[on] = {"this": g.get("this_fy_est"), "next": g.get("next_fy_est"),
+                                           "last": g.get("last_fy_actual")}
     ESTIMATE_HISTORY_FILE.write_text(json.dumps(hist, indent=1, sort_keys=True))
 
 
@@ -90,10 +91,58 @@ def backfill_from_backups() -> int:
         for ticker, g in (json.loads(snap.read_text()).get("growth") or {}).items():
             on = (g.get("imported_at") or "")[:10]
             if on and on not in hist.get(ticker, {}) and g.get("next_fy_est") is not None:
-                hist.setdefault(ticker, {})[on] = {"this": g.get("this_fy_est"), "next": g.get("next_fy_est")}
+                hist.setdefault(ticker, {})[on] = {"this": g.get("this_fy_est"), "next": g.get("next_fy_est"),
+                                                   "last": g.get("last_fy_actual")}
                 added += 1
     ESTIMATE_HISTORY_FILE.write_text(json.dumps(hist, indent=1, sort_keys=True))
     return added
+
+
+# ---------- the financial year moving on ----------
+# "This year" and "next year" are the company's financial years (14.12.2026). After it reports
+# its last quarter, Zacks moves on: the old "next year" becomes "this year" and a new "next
+# year" appears. Comparing "next" with "next" across that shift compares two different years
+# (2028 against 2027), which usually looks like a raise and would hide a real cut, put her
+# wrong-if lines against the wrong year, and fill the lead test with fake raises.
+YEAR_MATCH = 0.03
+
+
+def _rolled(a: dict, b: dict) -> bool:
+    """True when the financial year moved on between an older export `a` and a newer `b`.
+    Last year's actual changes only when a year closes (recorded from 14.12.2026). Before
+    that, the shape: the new "this" is the old "next", while both "this" and "next" moved."""
+    la, lb = (a or {}).get("last"), (b or {}).get("last")
+    if la is not None and lb is not None:
+        return abs(lb - la) > max(0.01, abs(la) * 0.005)
+    at, an, bt, bn = (a or {}).get("this"), (a or {}).get("next"), (b or {}).get("this"), (b or {}).get("next")
+    if not at or not an or bt is None or bn is None:
+        return False
+    return abs(bt / an - 1) <= YEAR_MATCH and abs(bt / at - 1) > YEAR_MATCH and abs(bn / an - 1) > YEAR_MATCH
+
+
+def _moved_between(points: dict, d1: str, d2: str) -> bool:
+    """True when the year moved on anywhere between export days d1 and d2. Checked pair by
+    pair: one week apart the shape is clear, while over months a cut can blur it."""
+    days = sorted(d for d in points if d1 <= d <= d2)
+    return any(_rolled(points[a], points[b]) for a, b in zip(days, days[1:]))
+
+
+def _same_year(points: dict, d1: str, d2: str) -> Optional[float]:
+    """On day d2, the estimate for the year that was "next year" on day d1."""
+    return points[d2].get("this") if _moved_between(points, d1, d2) else points[d2].get("next")
+
+
+def _year_label(points: dict, d1: str, d2: str, then: str) -> str:
+    """'Next year's estimate', or after the year moved on, which year that is now."""
+    if _moved_between(points, d1, d2):
+        return f"This year's estimate (\"next year\" {then})"
+    return "Next year's estimate"
+
+
+def _change(points: dict, d1: str, d2: str) -> Optional[float]:
+    """Change in the estimate for d1's next year, from d1 to d2, the same year on both sides."""
+    old, new = points[d1].get("next"), _same_year(points, d1, d2)
+    return new / old - 1 if old and old > 0 and new is not None else None
 
 
 def _point_before(points: dict, latest: str, days: int) -> Optional[tuple]:
@@ -333,7 +382,9 @@ def lead_reading(points: dict, closes: dict, today: date) -> Optional[dict]:
     p0, p1 = _close_on(closes, base[0]), _close_on(closes, latest)
     if not p0 or not p1:
         return None
-    est, price = points[latest]["next"] / base[1]["next"] - 1, p1[1] / p0[1] - 1
+    est, price = _change(points, base[0], latest), p1[1] / p0[1] - 1
+    if est is None:
+        return None
     return {"from": base[0], "to": latest, "est_change": est, "price_change": price,
             "flagged": est >= LEAD_EST_UP and price < LEAD_PRICE_MAX}
 
@@ -513,6 +564,7 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
     held = {h["ticker"] for h in holdings}
 
     flagged, quiet, raised, ranks = [], [], [], {}
+    to_update = []  # her wrong-if lines left on a year that has become "this year"
     smaller = []  # (ticker, line): context, not a warning (her point 14.12: three stocks
     # flagged "worth a look" whose facts were fine made her worry for nothing)
     export_days, compared_days = set(), set()
@@ -521,11 +573,6 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
         lines = []
         g = growth.get(t) or {}
         this_est, next_est = g.get("this_fy_est"), g.get("next_fy_est")
-
-        # Her own wrong-if, where it is a number.
-        floor = h.get("estimate_floor")
-        if floor and next_est is not None and next_est < floor:
-            lines.append(f"Your wrong-if: next year's estimate is ${_eu(next_est)}, below your line of ${_eu(floor)}.")
 
         # Her time limit (01.12.2026, checklist step 4): how long she gives it, and what she
         # expected to see by then. Said from the week it falls in, and every week after until
@@ -536,21 +583,45 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
             when = "has passed" if by < today.isoformat() else "is this week"
             lines.append(f"Your time limit ({_d(by)}) {when}. What you expected to see by then: {limit.get('expect', '(not written)')}")
 
-        # Estimates, week on week and over four weeks.
         points = hist.get(t) or {}
+        latest = max(points) if points else None
+        cur = points[latest] if points else {}
+
+        # Her own wrong-if, where it is a number. The line belongs to the year that was "next
+        # year" when she set it; after the year moves on, that year is "this year".
+        floor = h.get("estimate_floor")
+        if floor:
+            set_on = (h.get("estimate_floor_set_on") or limit.get("set_on") or h.get("purchase_date") or "")[:10]
+            at_set = [d for d in points if d <= set_on]
+            set_day = max(at_set) if at_set else (min(points) if points else None)
+            moved = bool(set_day) and _moved_between(points, set_day, latest)
+            est = cur.get("this") if moved else (cur.get("next") if points else next_est)
+            if est is not None and est < floor:
+                which = "this year's" if moved else "next year's"
+                lines.append(f"Your wrong-if: {which} estimate is ${_eu(est)}, below your line of ${_eu(floor)}.")
+            if moved and cur.get("next"):
+                to_update.append(f"{t}: the financial year moved on. Your wrong-if line (${_eu(floor)}) was for the "
+                                 f"year that is now \"this year\" (${_eu(cur['this'])}). For the new next year "
+                                 f"(${_eu(cur['next'])}), 3% under would be ${_eu(cur['next'] * 0.97)}.")
+
+        # Estimates, week on week and over four weeks, always the same financial year on both
+        # sides (see _rolled).
         if points:
-            latest = max(points)
             export_days.add(latest)
-            now = points[latest]["next"]
             week = _point_before(points, latest, 6)
             month = _point_before(points, latest, 27)
+            if week and _moved_between(points, week[0], latest):
+                smaller.append((t, f"the financial year moved on this week: \"next year\" is now the following "
+                                   f"year (${_eu(cur['next'])}); estimates are compared for the same year"))
             # Her line: growth next year dropping under 25%, said the week it crosses, not every
-            # week after (MSFT, WST and BLCO were already under it when she set it).
-            g_now, g_week = _growth(points[latest]), _growth(week[1]) if week else None
-            if g_now is not None and g_week is not None and g_week >= GROWTH_LINE > g_now:
+            # week after (MSFT, WST and BLCO were already under it when she set it). Not across
+            # a year change, which compares two different pairs of years.
+            g_now, g_week = _growth(cur), _growth(week[1]) if week else None
+            if (g_now is not None and g_week is not None and g_week >= GROWTH_LINE > g_now
+                    and not _moved_between(points, week[0], latest)):
                 # Her point (14.12, TTWO): "dropped" read as a cut, when both years were raised
                 # and this year more. Say which year moved.
-                was, cur = week[1], points[latest]
+                was = week[1]
                 ch_this = cur["this"] / was["this"] - 1 if was.get("this") else None
                 ch_next = cur["next"] / was["next"] - 1 if was.get("next") else None
                 why = ""
@@ -563,30 +634,35 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
                 (smaller.append((t, text[0].lower() + text[1:])) if why else lines.append(text + "."))
             # Since purchase: the estimate on the day she bought (or the earliest recorded).
             bought = (h.get("purchase_date") or "")[:10]
-            if now is not None and bought:
+            if bought:
                 before = [d for d in points if d <= bought]
                 base_day = max(before) if before else min(points)
-                base = points[base_day]["next"]
-                if base and base_day != latest and now / base - 1 <= -ESTIMATE_CUT:
+                base, now_same = points[base_day].get("next"), _same_year(points, base_day, latest)
+                if base and now_same is not None and base_day != latest and now_same / base - 1 <= -ESTIMATE_CUT:
                     when = f"when you bought ({_d(bought)})" if before else f"since {_d(base_day)}, the earliest recorded"
-                    lines.append(f"Next year's estimate lower than {when}: ${_eu(base)} → ${_eu(now)} ({_pct(now / base - 1)}).")
-            if week and now is not None and week[1]["next"]:
+                    label = _year_label(points, base_day, latest, "when you bought")
+                    lines.append(f"{label} lower than {when}: ${_eu(base)} → ${_eu(now_same)} ({_pct(now_same / base - 1)}).")
+            ch = _change(points, week[0], latest) if week else None
+            if ch is not None:
                 compared_days.add(week[0])
-                ch = now / week[1]["next"] - 1
+                old, now = week[1]["next"], _same_year(points, week[0], latest)
                 if ch <= -ESTIMATE_MOVE:
                     # Her rule 2 (14.12.2026: "since I got it … or perhaps both"): worth a look
                     # when lower than when she bought (above), or cut two weeks in a row, 2%+
                     # together. A single week's cut is context.
                     prev = _point_before(points, week[0], 6)
-                    two = (prev and prev[1]["next"] and week[1]["next"] / prev[1]["next"] - 1 <= -ESTIMATE_MOVE
-                           and now / prev[1]["next"] - 1 <= -ESTIMATE_CUT)
-                    if two:
-                        lines.append(f"Next year's estimate cut two weeks in a row: ${_eu(prev[1]['next'])} → "
-                                     f"${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(now / prev[1]['next'] - 1)}). Your rule 2.")
+                    ch_prev = _change(points, prev[0], week[0]) if prev else None
+                    total = _change(points, prev[0], latest) if prev else None
+                    if ch_prev is not None and total is not None and ch_prev <= -ESTIMATE_MOVE and total <= -ESTIMATE_CUT:
+                        label = _year_label(points, prev[0], latest, "two weeks ago")
+                        lines.append(f"{label} cut two weeks in a row: ${_eu(prev[1]['next'])} → "
+                                     f"${_eu(_same_year(points, prev[0], week[0]))} → ${_eu(_same_year(points, prev[0], latest))} "
+                                     f"({_pct(total)}). Your rule 2.")
                     else:
-                        ch4 = now / month[1]["next"] - 1 if month and month[1]["next"] else None
+                        ch4 = _change(points, month[0], latest) if month else None
                         four = f", {_pct(ch4)} over four weeks" if ch4 is not None else ""
-                        smaller.append((t, f"next year's estimate lower this week, ${_eu(week[1]['next'])} → ${_eu(now)} ({_pct(ch)}{four})"))
+                        label = _year_label(points, week[0], latest, "last week")
+                        smaller.append((t, f"{label[0].lower() + label[1:]} lower this week, ${_eu(old)} → ${_eu(now)} ({_pct(ch)}{four})"))
                 elif ch >= ESTIMATE_MOVE:
                     raised.append(f"{t} {_pct(ch)}")
         # VLO's lesson (rules file, lesson 4): not cut is not the same as growing.
@@ -733,6 +809,8 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
         load_lead_test(), list(watch_closes or {}), lead_closes or watch_closes or {}, market_closes or {}, today,
         broker=broker)
     body += lead_test_lines(lead_records, flagged_lead, lead_done)
+    if to_update:
+        body += ["Lines to set again (the financial year moved on):"] + [f"  - {x}" for x in to_update] + [""]
     if smaller:
         body += ["Smaller changes (context, not warnings):"] + [f"  - {t}: {l}." for t, l in smaller] + [""]
     if raised:
