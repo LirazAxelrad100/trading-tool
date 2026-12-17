@@ -4,6 +4,7 @@ from datetime import date
 from typing import Optional
 
 import alpha_vantage
+import thin_listing
 
 # Rough bands for annualized volatility of an individual stock (broad market ~15-20%).
 VOL_BANDS = [
@@ -38,7 +39,7 @@ def compute_volatility(ticker: str, days: int = 90) -> dict:
     actually swung day to day, annualized. Purely descriptive, backward-looking:
     not a forecast of future moves. Reuses alpha_vantage's per-ticker-per-day price
     cache, so it costs nothing extra if the ticker's chart was already viewed today."""
-    bars = alpha_vantage.fetch_daily_prices(ticker, days=100)
+    bars, currency = thin_listing.daily_bars(ticker, days=100)
     all_closes = [p["close"] for p in bars]
     closes = all_closes[-days:]
     if len(closes) < 10:
@@ -55,6 +56,7 @@ def compute_volatility(ticker: str, days: int = 90) -> dict:
         "days_used": len(closes),
         "typical_moves": typical_moves(all_closes),
         "price": {
+            "currency": currency,
             "from": closes[0],
             "to": closes[-1],
             "change_pct": (closes[-1] / closes[0] - 1) * 100,
@@ -165,17 +167,18 @@ def stop_history(ticker: str, cached_only: bool = False) -> dict:
     stop level stays the user's choice.
 
     The peak follows closing prices (as the tool's own reference_high does), but the trigger
-    reads each day's low, because a broker's stop order fires during the day. After a stop
+    reads each day's low, because a broker's stop order fires during the day (L&S, used for a
+    US listing that barely trades, has closes only, so there the close is the trigger). After a stop
     fires the peak re-arms at that day's close, so the count answers "how many times would
     this have shaken me out", not just "did it ever".
 
     cached_only returns {"cached": False} instead of spending an Alpha Vantage call, so the
     pre-buy modal can show this for free whenever Analyze or Check already fetched today."""
-    if cached_only:
+    if cached_only and not thin_listing.eur_bars(ticker):
         cached = alpha_vantage._load_price_history_cache().get(ticker)
         if not cached or cached.get("fetched_date") != date.today().isoformat():
             return {"cached": False}
-    bars = alpha_vantage.fetch_daily_prices(ticker, days=100)
+    bars, _ = thin_listing.daily_bars(ticker, days=100)
     closes = [b["close"] for b in bars]
     if len(closes) < 20:
         return {"error": "Not enough price history."}

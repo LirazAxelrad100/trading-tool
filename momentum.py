@@ -94,6 +94,34 @@ def _trend(ret_3m: Optional[float], pct_from_high: Optional[float]) -> Optional[
     return "mixed"
 
 
+def from_closes(closes: list, price: Optional[float] = None, prev_close: Optional[float] = None) -> dict:
+    """For a stock whose US listing barely trades (thin_listing): the same reading from Lang &
+    Schwarz closes, oldest first, with the live price on top when there is one. L&S has no
+    daily high, low or volume, so those stay empty."""
+    if price is None:
+        price, closes = closes[-1], closes[:-1]
+    prev_close = prev_close or closes[-1]
+
+    def change(days):
+        return (price / closes[-days] - 1) * 100 if len(closes) >= days else None
+
+    day_change, run_up_5d, ret_3m = (price / prev_close - 1) * 100, change(5), change(63)
+    year = closes[-252:] + [price]
+    pct_from_high = (price / max(year) - 1) * 100 if len(year) > 200 else None
+    extended = run_up_5d is not None and run_up_5d >= EXTENDED_5D_PCT
+    return {
+        "source": "lang_schwarz",
+        "state": _state(day_change >= BREAKOUT_PCT, extended, day_change),
+        "trend": _trend(ret_3m, pct_from_high),
+        "day_move_pct": day_change,
+        "close_location": None,
+        "run_up_5d_pct": run_up_5d,
+        "ret_3m_pct": ret_3m,
+        "volume_elevation": None,
+        "pct_from_52w_high": pct_from_high,
+    }
+
+
 def from_finnhub(shape: dict, metrics: dict) -> dict:
     """Watch List tier. `shape` is prices.fetch_quote_shape(), `metrics` is
     prices.fetch_metrics() — both already fetched during a watchlist refresh."""

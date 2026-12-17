@@ -15,6 +15,7 @@ import opportunities_b
 import prices
 import risk
 import sectors
+import thin_listing
 import zacks_import
 
 load_dotenv(Path(__file__).parent / ".env")
@@ -299,7 +300,13 @@ def synthesize(ticker: str) -> dict:
     # that was up 5% at that moment.
     metrics = _safe(prices.fetch_metrics, ticker)
     shape = _safe(prices.fetch_quote_shape, ticker)
-    mom = momentum.from_finnhub(shape, metrics) if not shape.get("error") else shape
+    volatility = _safe(risk.compute_volatility, ticker)  # first: it fetches the bars thin_listing judges
+    ls_bars = thin_listing.eur_bars(ticker)
+    if ls_bars:
+        live = thin_listing.live_quote(ticker) or {}
+        mom = momentum.from_closes([b["close"] for b in ls_bars], live.get("price"), live.get("previous_close"))
+    else:
+        mom = momentum.from_finnhub(shape, metrics) if not shape.get("error") else shape
     fund = fundamentals.analyze(
         metrics, data.get("earnings_history"), current_price_usd=shape.get("close")
     )
@@ -316,7 +323,7 @@ def synthesize(ticker: str) -> dict:
         "signals": derive_signals(data, mom),
         "opp_b_score": data["opportunities_b"]["score"],
         "sector_context": sectors.sector_context(ticker),
-        "volatility": _safe(risk.compute_volatility, ticker),
+        "volatility": volatility,
         "momentum": mom,
         "fundamentals": fund,
     }

@@ -131,9 +131,9 @@ MA_WINDOW = 50
 def stock_position(ticker: str) -> dict:
     """Is this stock above or below its own 50-day average? Reuses alpha_vantage's per-ticker-
     per-day cache, so it's free when the ticker was already fetched today."""
-    import alpha_vantage
+    import thin_listing
 
-    bars = alpha_vantage.fetch_daily_prices(ticker.upper(), days=MA_WINDOW + 10)
+    bars, _ = thin_listing.daily_bars(ticker.upper(), days=MA_WINDOW + 10)
     closes = [b["close"] for b in bars]
     if len(closes) < MA_WINDOW:
         return {"error": f"Not enough price history to place {ticker.upper()} against its 50-day average."}

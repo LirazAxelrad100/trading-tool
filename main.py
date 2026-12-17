@@ -32,6 +32,7 @@ import prices
 import risk
 import sectors
 import synthesis
+import thin_listing
 import zacks_import
 from alpha_vantage import AlphaVantageError
 from prices import PriceError
@@ -1819,15 +1820,15 @@ def compare_tickers(a: str, b: str):
 def price_history(ticker: str, days: int = 30):
     ticker = ticker.upper()
     try:
-        rate = prices.fetch_usd_to_eur_rate()
-        usd_prices = alpha_vantage.fetch_daily_prices(ticker, days=days)
+        bars, currency = thin_listing.daily_bars(ticker, days=days)
+        rate = prices.fetch_usd_to_eur_rate() if currency == "USD" else 1
     except (PriceError, AlphaVantageError) as e:
         raise HTTPException(status_code=502, detail=str(e))
 
-    if not usd_prices:
+    if not bars:
         raise HTTPException(status_code=404, detail=f"No price history for '{ticker}'")
 
-    eur_prices = [{"date": p["date"], "close": p["close"] * rate} for p in usd_prices]
+    eur_prices = [{"date": p["date"], "close": p["close"] * rate} for p in bars]
     change_pct = (eur_prices[-1]["close"] - eur_prices[0]["close"]) / eur_prices[0]["close"] * 100
 
     return {"ticker": ticker, "prices": eur_prices, "change_pct": change_pct}
@@ -1835,16 +1836,21 @@ def price_history(ticker: str, days: int = 30):
 
 @app.get("/api/prices/{ticker}/long-history")
 def long_price_history(ticker: str, cached_only: bool = False):
-    """Weekly closes for the whole history, in USD. cached_only answers without spending an
+    """Weekly closes for the whole history, in USD (EUR, one year, for a thin US listing). cached_only answers without spending an
     Alpha Vantage call, so Analyze can show the chart for free when it was already fetched."""
     ticker = ticker.upper()
+    # A US listing that barely trades: L&S's last year instead, one close per week, in EUR.
+    thin = thin_listing.eur_bars(ticker)
+    if thin:
+        by_week = {date.fromisoformat(b["date"]).isocalendar()[:2]: b for b in thin}
+        return {"ticker": ticker, "cached": True, "currency": "EUR", "prices": list(by_week.values())}
     try:
         weekly = alpha_vantage.fetch_weekly_prices(ticker, cached_only=cached_only)
     except AlphaVantageError as e:
         raise HTTPException(status_code=502, detail=str(e))
     if weekly is None:
         return {"ticker": ticker, "cached": False}
-    return {"ticker": ticker, "cached": True, "prices": weekly}
+    return {"ticker": ticker, "cached": True, "currency": "USD", "prices": weekly}
 
 
 @app.get("/api/opportunities-b")
@@ -2127,7 +2133,7 @@ def market_compare():
 def get_breadth_position(ticker: str, cached_only: bool = False):
     """Which side of the market figure this one stock is on. Shares alpha_vantage's per-day
     cache with the overlap check, so asking for both costs one call, not two."""
-    if cached_only and not alpha_vantage.prices_cached_today(ticker.upper()):
+    if cached_only and not alpha_vantage.prices_cached_today(ticker.upper()) and not thin_listing.eur_bars(ticker):
         return {"cached": False}
     try:
         return breadth.stock_position(ticker)

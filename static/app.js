@@ -1120,6 +1120,12 @@ function fmtUsd(n) {
   return "$" + new Intl.NumberFormat("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
 }
 
+// Most history is in dollars; a stock whose US listing barely trades is read from Lang &
+// Schwarz in euros (thin_listing.py), and the response says which.
+function fmtMoney(n, currency) {
+  return currency === "EUR" ? `${fmtUsd(n).slice(1)} €` : fmtUsd(n);
+}
+
 function fmtSignedPct(pct) {
   return `${pct >= 0 ? "+" : ""}${fmtPct(pct / 100)}`;
 }
@@ -1145,7 +1151,7 @@ function renderRisk(v, ticker) {
   return `
     <div class="risk-badge">
       <strong>Volatility: <span class="${cls}" title="${hover}">${v.label}</span></strong>
-      <span class="subtitle"><strong>Price, last ${v.days_used} trading days:</strong> ${fmtUsd(v.price.from)} → ${fmtUsd(v.price.to)} (${fmtSignedPct(v.price.change_pct)})</span>
+      <span class="subtitle"><strong>Price, last ${v.days_used} trading days:</strong> ${fmtMoney(v.price.from, v.price.currency)} → ${fmtMoney(v.price.to, v.price.currency)} (${fmtSignedPct(v.price.change_pct)})${v.price.currency === "EUR" ? ". From Lang &amp; Schwarz, because its US listing barely trades." : ""}</span>
       <span class="subtitle"><strong>Daily swings:</strong> an ordinary day moves about ${fmtPct(s.ordinary_pct / 100)}, ${vsOthers}. ${bigDays}</span>
       ${ticker ? `<div class="long-chart" data-long-chart="${escapeHtml(ticker)}"></div>` : ""}
     </div>`;
@@ -1172,6 +1178,7 @@ async function loadLongChart(el, spend) {
       return;
     }
     el.longPrices = result.prices;
+    el.longCurrency = result.currency;
     renderLongChart(el);
   } catch (e) {
     el.innerHTML = `<p class="subtitle">Chart unavailable: ${escapeHtml(e.message)}</p>
@@ -1182,6 +1189,7 @@ async function loadLongChart(el, spend) {
 
 function renderLongChart(el) {
   const all = el.longPrices;
+  const money = (n) => fmtMoney(n, el.longCurrency);
   if (!all || all.length < 2) {
     el.innerHTML = `<p class="subtitle">Not enough price history for a longer chart.</p>`;
     return;
@@ -1215,7 +1223,7 @@ function renderLongChart(el) {
     <div class="long-chart-ranges">${ranges
       .map((r) => `<button type="button" class="long-chart-btn${r.years === years ? " active" : ""}" data-years="${r.years}">${r.label}</button>`)
       .join("")}</div>
-    <p class="subtitle"><strong>${label}:</strong> ${fmtUsd(from)} → ${fmtUsd(to)} (${fmtSignedPct(change)}). Lowest ${fmtUsd(Math.min(...closes))}, highest ${fmtUsd(Math.max(...closes))}.</p>
+    <p class="subtitle"><strong>${label}:</strong> ${money(from)} → ${money(to)} (${fmtSignedPct(change)}). Lowest ${money(Math.min(...closes))}, highest ${money(Math.max(...closes))}.</p>
     <p class="subtitle chart-readout"></p>
     <div class="long-chart-plot">
       ${buildPriceChartSVG(prices, change)}
@@ -1223,7 +1231,11 @@ function renderLongChart(el) {
       <span class="long-chart-guide" style="display:none"></span>
     </div>
     <div class="long-chart-years">${marks.map((m) => `<span style="left:${m.left}%">${m.year}</span>`).join("")}</div>
-    <p class="subtitle long-chart-note">Weekly closes in dollars, up to ${last.split("-").reverse().join(".")}. Corrected for splits and dividends, so old prices can be lower than the price shown at the time.</p>`;
+    <p class="subtitle long-chart-note">${
+      el.longCurrency === "EUR"
+        ? `Weekly closes in euros from Lang &amp; Schwarz, up to ${last.split("-").reverse().join(".")}. Only about one year is available.`
+        : `Weekly closes in dollars, up to ${last.split("-").reverse().join(".")}. Corrected for splits and dividends, so old prices can be lower than the price shown at the time.`
+    }</p>`;
 
   el.querySelectorAll("[data-years]").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -1239,7 +1251,7 @@ function renderLongChart(el) {
     const box = plot.getBoundingClientRect();
     const share = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width));
     const point = prices[Math.round(share * (prices.length - 1))];
-    readout.textContent = `${point.date.split("-").reverse().join(".")}: ${fmtUsd(point.close)}`;
+    readout.textContent = `${point.date.split("-").reverse().join(".")}: ${money(point.close)}`;
     guide.style.display = "block";
     guide.style.left = `${share * 100}%`;
   });
