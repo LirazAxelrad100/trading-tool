@@ -313,6 +313,47 @@ def w_text(w: dict) -> str:
             f"(the depth of the W added above the middle peak; a rule of thumb, not a forecast).")
 
 
+V_DROP = 0.15         # a one-day fall this big starts the count
+V_WINDOW_DAYS = 252   # trading days a recovery may take
+V_DIP = 0.08          # a dip this deep on the way up is a second low, not a straight V
+
+
+def v_recovery(closes: dict, since: str) -> Optional[dict]:
+    """A V completed on or after `since` (her falling rule, 22.12.2026): after a one-day fall
+    of 15%+, the first close above the close on the day before it. A second big fall before
+    that belongs to the same episode, so a half recovery is never reported."""
+    d = sorted(closes)
+    c = [closes[x] for x in d]
+    found, i = None, 1
+    while i < len(c):
+        if c[i] / c[i - 1] - 1 > -V_DROP:
+            i += 1
+            continue
+        end = min(i + V_WINDOW_DAYS, len(c))
+        rec = next((k for k in range(i + 1, end) if c[k] > c[i - 1]), None)
+        if rec is None:
+            i = end
+            continue
+        if d[rec] >= since:
+            low = min(range(i, rec), key=lambda k: c[k])
+            top, dip = c[low], 0.0
+            for p in c[low:rec]:
+                top = max(top, p)
+                dip = max(dip, 1 - p / top)
+            found = {"before": (d[i - 1], c[i - 1]), "drop": (d[i], c[i] / c[i - 1] - 1),
+                     "low": (d[low], c[low]), "confirmed": (d[rec], c[rec]), "dip": dip}
+        i = rec + 1
+    return found
+
+
+def v_text(v: dict) -> str:
+    shape = ("V completed" if v["dip"] < V_DIP
+             else f"Back above its price before the drop (not a straight V, it dipped {_pct(v['dip'], sign=False)} on the way)")
+    return (f"{shape}: fell {_pct(v['drop'][1], sign=False)} on {_d(v['drop'][0])}, low {_eu(v['low'][1])} "
+            f"({_d(v['low'][0])}), closed at {_eu(v['confirmed'][1])} on {_d(v['confirmed'][0])}, above the "
+            f"{_eu(v['before'][1])} from before the drop. The other half of your falling rule: next year's estimate not cut.")
+
+
 def _close_on(closes: dict, day: str) -> Optional[tuple]:
     """The last close on or before `day`, within a week of it (else the series is too short)."""
     before = [d for d in closes if d <= day]
@@ -785,12 +826,16 @@ def build(holdings: list, growth: dict, closes_for, state: dict, scores: Optiona
         for t, lines in flagged:
             body += ["", t] + [f"  - {l}" for l in lines]
         body.append("")
-    # Watch list: only a W confirmed this week, the moment best practice buys at.
+    # Watch list: only a W confirmed or a V completed this week, the moments her falling rule
+    # waits for.
     watch_ws = []
     for t, closes in (watch_closes or {}).items():
         w = double_bottom(closes or {}, (today - timedelta(days=7)).isoformat())
         if w:
             watch_ws.append(f"{t}: {w_text(w)}")
+        v = v_recovery(closes or {}, (today - timedelta(days=7)).isoformat())
+        if v:
+            watch_ws.append(f"{t}: {v_text(v)}")
     if watch_ws:
         body += ["On your watch list:"] + [f"  - {x}" for x in watch_ws] + [""]
     # Insiders buying together (13.12.2026): each cluster said once, while it is recent.
