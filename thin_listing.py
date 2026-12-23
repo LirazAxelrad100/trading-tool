@@ -42,6 +42,12 @@ def _isin(ticker: str) -> Optional[str]:
     return None
 
 
+def is_thin(ticker: str) -> bool:
+    """Whether the cached US bars show a listing that barely trades, so its US price is old."""
+    cached = alpha_vantage._load_price_history_cache().get(ticker.upper())
+    return bool(cached) and barely_trades(cached.get("prices") or [])
+
+
 def eur_bars(ticker: str) -> list:
     """Lang & Schwarz closes as bars (date and close, in EUR), oldest first, or [] when the US
     listing trades normally or L&S has nothing. Judged on cached US bars of any age, because a

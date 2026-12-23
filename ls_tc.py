@@ -15,8 +15,10 @@ calls), not HTML scraping.
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -134,7 +136,7 @@ def fetch_price(isin: str) -> dict:
     intraday = ((data.get("series") or {}).get("intraday") or {}).get("data") or []
     if not intraday:
         raise LsTcError(f"No live intraday price for {isin} (L&S market likely closed)")
-    price = intraday[-1][1]
+    last_ms, price = intraday[-1]
 
     previous_close = None
     for line in (data.get("info") or {}).get("plotlines") or []:
@@ -148,6 +150,10 @@ def fetch_price(isin: str) -> dict:
         "previous_close": previous_close,
         "day_change_pct": day_change_pct,
         "instrument_id": instrument_id,
+        # When L&S last quoted it. The feed for one stock can stop while the others run on, and
+        # it then keeps returning the last tick as if it were live (CECO, 2026-12-23).
+        # Its timestamps are German wall-clock time written as if it were UTC.
+        "as_of": datetime.fromtimestamp(last_ms / 1000, tz=timezone.utc).replace(tzinfo=ZoneInfo("Europe/Berlin")),
     }
 
 

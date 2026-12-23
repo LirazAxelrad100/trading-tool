@@ -1425,13 +1425,43 @@ def update_price(holding: dict, new_price: float) -> None:
     holding["current_price"] = new_price
 
 
+LS_BEHIND_AFTER = timedelta(hours=1)
+
+
+def ls_price_is_behind(holding: dict, as_of: datetime) -> bool:
+    """True when L&S stopped quoting this stock while the US went on trading it. Funds and US
+    listings that barely trade are left on L&S: the US has no better price for them."""
+    if holding.get("kind") == "fund" or thin_listing.is_thin(holding["ticker"]):
+        return False
+    return prices.last_us_trading_moment() - as_of > LS_BEHIND_AFTER
+
+
+def apply_us_price(holding: dict) -> bool:
+    """The US price converted to EUR, as it is, for a stock whose L&S feed has stopped. An
+    exception to rolling forward (apply_quote): that needs a stored price that was right at a
+    known moment, and it does nothing while the US is closed, which is when the 08:00 stop
+    check runs. The absolute price can be off by a few tenths of a percent, a dead feed by
+    any amount."""
+    try:
+        quote = prices.fetch_quote(holding["ticker"], prices.fetch_usd_to_eur_rate())
+    except PriceError:
+        return False
+    if holding.get("manual_price") or is_price_mismatch(holding, quote["price"]):
+        return False
+    holding["day_change_pct"] = quote["day_change_pct"]
+    update_price(holding, quote["price"])
+    return True
+
+
 def apply_ls_tc_price(holding: dict) -> bool:
     """If this holding has an ISIN, price it directly from Lang & Schwarz
     (ls-tc.de) — the actual EUR price Trade Republic trades against — instead
     of the Finnhub-based anchor/roll-forward approximation in apply_quote.
     Both current_price and day_change_pct come from ls-tc.de itself, so no
     anchor bookkeeping is needed (it's already the real price, not something
-    to correct). Returns True if applied; False (no ISIN, or the fetch failed)
+    to correct). If L&S stopped quoting this stock, the US price is used instead
+    (2026-12-23: CECO's feed stood still for a day, so a fall through its stop would
+    have gone unseen). Returns True if applied; False (no ISIN, or the fetch failed)
     means the caller should fall back to the existing Finnhub-based path. See
     ls_tc.py and CLAUDE.md."""
     isin = holding.get("isin")
@@ -1441,8 +1471,12 @@ def apply_ls_tc_price(holding: dict) -> bool:
         quote = ls_tc.fetch_price(isin)
     except ls_tc.LsTcError:
         return False
-    holding["day_change_pct"] = quote["day_change_pct"]
-    update_price(holding, quote["price"])
+    if ls_price_is_behind(holding, quote["as_of"]):
+        if not apply_us_price(holding):
+            return False
+    else:
+        holding["day_change_pct"] = quote["day_change_pct"]
+        update_price(holding, quote["price"])
     for k in ("price_anchor", "anchor_fx_rate", "anchor_previous_close_usd"):
         holding.pop(k, None)
     return True

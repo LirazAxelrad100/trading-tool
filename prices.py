@@ -31,6 +31,21 @@ def us_market_open() -> bool:
     return 9 * 60 + 30 <= minutes < 16 * 60
 
 
+def last_us_trading_moment(now: Optional[datetime] = None) -> datetime:
+    """Now while the US market is open, otherwise its most recent close (16:00 ET on a weekday;
+    holidays and early closes not accounted for). A price older than this has missed US trading."""
+    now_et = (now or datetime.now(ZoneInfo("America/New_York"))).astimezone(ZoneInfo("America/New_York"))
+    opens = now_et.replace(hour=9, minute=30, second=0, microsecond=0)
+    close = now_et.replace(hour=16, minute=0, second=0, microsecond=0)
+    if now_et.weekday() < 5 and opens <= now_et < close:
+        return now_et
+    if now_et < close:
+        close -= timedelta(days=1)
+    while close.weekday() >= 5:
+        close -= timedelta(days=1)
+    return close
+
+
 def is_weekend() -> bool:
     """No exchange anywhere is open on a Saturday/Sunday, so a refresh that day has
     nothing real to fetch — see apply_ls_tc_price/refresh endpoints in main.py,
